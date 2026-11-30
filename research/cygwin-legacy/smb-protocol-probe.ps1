@@ -19,9 +19,13 @@ if (-not $rootPath.StartsWith($tempPath, [StringComparison]::OrdinalIgnoreCase))
 if (Get-LocalUser -Name smbshare -ErrorAction SilentlyContinue) {
     throw 'Refusing to alter an existing smbshare account'
 }
+if (Get-LocalUser -Name smbguest -ErrorAction SilentlyContinue) {
+    throw 'Refusing to alter an existing smbguest account'
+}
 $task = "SambaProtocol-$([Guid]::NewGuid().ToString('N'))"
 $work = Join-Path $env:RUNNER_TEMP $task
 $created = $false
+$guestCreated = $false
 $registered = $false
 New-Item -ItemType Directory -Path $work | Out-Null
 # Limit task script and result access to SYSTEM and administrators.
@@ -34,10 +38,17 @@ try {
     $secret = ConvertTo-SecureString ("aA1!" + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
     $account = New-LocalUser -Name smbshare -Password $secret -Description 'Disposable Samba CI identity'
     $created = $true
+    # An internal guest identity is mandatory even when guest access is disabled.
+    # Keep a distinct non-privileged disabled Windows account without a Samba password.
+    $guestSecret = ConvertTo-SecureString ('aA1!' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+    $guest = New-LocalUser -Name smbguest -Password $guestSecret -Disabled -Description 'Disposable Samba internal guest identity'
+    $guestCreated = $true
     $sid = $account.SID.Value
     $share = Join-Path $rootPath 'smb'
     & icacls.exe $share /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' ("*"+$sid+":(OI)(CI)M") | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot set isolated share ACL' }
+    & icacls.exe $share /deny ('*' + $guest.SID.Value + ':(OI)(CI)F') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot deny guest identity share access' }
     $private = Join-Path $rootPath 'var/lib/samba/private'
     & icacls.exe $private /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot protect passdb directory' }
@@ -56,6 +67,9 @@ group=$(getent group 18)
 [[ "$group" == *S-1-5-18* ]]
 printf '%s\n' "$system" | awk -F: 'BEGIN {OFS=":"} {$1="root";$3=0;$4=0;print}' > /etc/passwd
 printf '%s\n' "$account" >> /etc/passwd
+guest=$(getent passwd smbguest)
+[[ -n "$guest" && "$guest" != *S-1-5-18* ]]
+printf '%s\n' "$guest" | awk -F: 'BEGIN {OFS=":"} {$1="nobody";print}' >> /etc/passwd
 printf '%s\n' "$group" | awk -F: 'BEGIN {OFS=":"} {$1="root";$3=0;print}' > /etc/group
 printf 'passwd: files db\ngroup: files db\n' > /etc/nsswitch.conf
 '@
@@ -70,6 +84,9 @@ export PATH=/usr/bin:/bin
 entry=$(getent passwd smbshare)
 uid=$(cut -d: -f3 <<< "$entry")
 [[ "$uid" =~ ^[0-9]+$ && "$uid" != 0 && "$uid" != 18 ]]
+guest_uid=$(getent passwd nobody | cut -d: -f3)
+[[ "$guest_uid" =~ ^[0-9]+$ && "$guest_uid" != 0 && "$guest_uid" != 18 && "$guest_uid" != "$uid" ]]
+printf 'Separate internal guest UID PASS\n'
 work=$(dirname "$0")
 IFS= read -r secret < "$work/secret.txt"
 printf '%s\n%s\n' "$secret" "$secret" | smbpasswd -L -s -a -c /etc/samba/smb.conf smbshare
@@ -80,7 +97,7 @@ printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
 # Explicit IP/netmask entries use Samba's existing manual-interface path.
 # The listener addresses and hosts allow/deny remain exactly loopback-only.
 # IPv6 uses a full mask because this Samba parser treats >2 characters as an address.
-smbd --foreground --no-process-group --debug-stdout -d 3 -s /etc/samba/smb.conf -p 1445 \
+smbd --daemon --foreground --no-process-group --debug-stdout -d 3 -s /etc/samba/smb.conf -p 1445 \
     --option='interfaces=127.0.0.1/30 ::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffc' \
     > "$work/smbd.log" 2>&1 &
 pid=$!
@@ -281,6 +298,7 @@ exit $rc
         Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $task -Confirm:$false
     }
+    if ($guestCreated) { Remove-LocalUser -Name smbguest }
     if ($created) { Remove-LocalUser -Name smbshare }
     $secretFile = Join-Path $work 'secret.txt'
     if (Test-Path -LiteralPath $secretFile) { Remove-Item -LiteralPath $secretFile -Force }
