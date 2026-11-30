@@ -110,3 +110,9 @@ Run 45524518315 的 SMB2_10/SMB3_11 共 18 个 PASS 日志项（含复合测试�
 - Run 45965674410 四工具、16 DLL 归属、七天编译 Artifact 15184915527 及诊断通过；旧 portable 账号步骤失败。Run 45969833026 独立 Setup 与归属一致性通过。编译入口移除旧 portable 配置、账户初始化、对应源码 ZIP 组装；正式部署和发布仍必须独立通过账号、SMB、源码等门禁。仅工作流结构修改不自动重编译，源码变化仍自动触发；手动入口保留。
 - 部署入口新增独立 Ubuntu runtime-closure Job，使用固定历史索引及经过官方签名检查的现代索引，选定原始 16 包精确归档记录，遍历 Base/依赖/虚拟包并保留版本约束，输出候选 JSON；版本求解、实际最小安装、动态依赖、许可证、对应源码和 Win7 未验证。未改变固定依赖下载与 Artifact 保留期。
 - 用户明确批准仅一次性 GitHub-hosted Windows Runner 的 SYSTEM/SID/UID/临时账户/ACL 实验。新增一次性手动启动的本地任务，以原生 SYSTEM SID 核验真实权限；仅在隔离根映射真实 SYSTEM UID/GID 0，普通 smbshare 保持非特权，验证 smbpasswd、受限文件写入/重命名/删除与 passdb 拒绝访问。实验有界超时，finally 删除临时账号和任务，不注册服务、不监听网络、不修改 Samba 权限检查。此实验不等于正式 SMB 文件共享验收。原始编译产物继续复用，不自动发布。
+
+### 2026-11-30：原生最小离线仓库研究
+
+- Run 46332790595 全部通过，已验证过期依赖自动恢复、真实 SYSTEM 映射、smbpasswd 初始化和受限 NTFS 本地操作。实际 SMB 协议仍未验证。
+- 新增 offline-repository.py：基于运行闭包及已验证固定归档，构建原生 samba-win7 tar.xz，按标准 /etc/defaults 和 postinstall 机制安装默认配置（不覆盖已有配置），保留 depends2/provides/版本约束，输出 repository/x86_64/setup.ini 与 runtime-lock.json。仅打包 Samba 自有程序，Cygwin DLL 由各自原生软件包提供。
+- 单独 Windows Runner 使用 Setup 安装 samba-win7，由 Setup 求解依赖；按 installed.db 比对实际完整包集合和版本、无 Python、四工具存在、配置可解析。测试仍使用未签名的本地生成索引 --no-verify；原始软件包锁和已验证输入保留。未锁定 Setup 发行版本、未验收 Win7 实机、未生成完整对应源码、未实现正式账户安装/卸载入口和 SMB 验收，禁止发布研究产物。

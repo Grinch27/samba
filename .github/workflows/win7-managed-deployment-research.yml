@@ -12,6 +12,7 @@ on:
     paths:
       - .github/workflows/win7-managed-deployment-research.yml
       - research/cygwin-legacy/runtime-closure.py
+      - research/cygwin-legacy/offline-repository.py
       - research/cygwin-legacy/system-identity-probe.ps1
       - deployment/smb.conf
       - deployment/smbusers
@@ -88,7 +89,7 @@ jobs:
     needs: [runner-image, select, dependencies]
     if: ${{ !cancelled() && needs.select.result == 'success' && (needs.dependencies.result == 'success' || needs.dependencies.result == 'skipped') }}
     runs-on: ${{ needs.runner-image.outputs.RUNNER_IMAGE }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,6 +135,24 @@ jobs:
             --modern "$work/setup.xz" \
             --providers "$RUNNER_TEMP/compiled-samba/runtime-package-candidates.json" \
             --output "$RUNNER_TEMP/runtime-closure.json"
+      - name: Assemble native Setup repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 research/cygwin-legacy/offline-repository.py assemble \
+            --closure "$RUNNER_TEMP/runtime-closure.json" \
+            --historical "$RUNNER_TEMP/cygwin-cache" \
+            --overlay "$RUNNER_TEMP/cygwin-overlay" \
+            --compiled "$RUNNER_TEMP/compiled-samba" --project "$GITHUB_WORKSPACE" \
+            --setup "$RUNNER_TEMP/setup-x86_64.exe" --output "$RUNNER_TEMP/offline-candidate"
+      - name: Transfer offline research repository
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: samba-offline-repository-candidate
+          path: ${{ runner.temp }}/offline-candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Save closure candidate
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -144,6 +163,56 @@ jobs:
             ${{ runner.temp }}/runtime-metadata/signature.txt
           if-no-files-found: warn
           retention-days: 1
+
+  minimal-install:
+    needs: runtime-closure
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Retrieve minimal offline repository
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: samba-offline-repository-candidate
+          path: ${{ runner.temp }}/offline-candidate
+      - name: Install native Samba package using Setup dependency solver
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'offline-candidate'
+          $root = Join-Path $env:RUNNER_TEMP 'SambaMinimal'
+          $setup = Join-Path $bundle 'setup-x86_64.exe'
+          $repo = Join-Path $bundle 'repository'
+          $arguments = @('--quiet-mode', '--verbose', '--local-install', '--no-admin', '--no-verify', '--no-shortcuts', '--no-desktop', '--root', ('"{0}"' -f $root), '--local-package-dir', ('"{0}"' -f $repo), '--packages', 'samba-win7')
+          $process = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru -NoNewWindow
+          if ($process.ExitCode -ne 0) { throw "Minimal Setup install failed: $($process.ExitCode)" }
+          python research/cygwin-legacy/offline-repository.py verify-install --root $root --lock (Join-Path $bundle 'runtime-lock.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bash = Join-Path $root 'bin/bash.exe'
+          $command = @'
+          set -eu
+          export PATH=/usr/bin:/bin
+          case "$(uname -r)" in 3.4.10*) ;; *) exit 1 ;; esac
+          smbd --version
+          testparm --version
+          smbcontrol --version
+          test -f /etc/postinstall/samba-win7.sh.done
+          testparm -s /etc/samba/smb.conf
+          printf 'Native offline Setup configuration PASS\n'
+          '@
+          & $bash --noprofile --norc -c ($command -replace "`r`n", "`n")
+          exit $LASTEXITCODE
+      - name: Save minimal install diagnostics
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: samba-minimal-install-evidence
+          path: |
+            ${{ runner.temp }}/SambaMinimal/etc/setup/installed.db
+            ${{ runner.temp }}/SambaMinimal/var/log/setup.log*
+          if-no-files-found: warn
+          retention-days: 7
 
   managed:
     needs: [select, dependencies]
