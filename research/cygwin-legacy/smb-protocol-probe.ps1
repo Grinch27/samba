@@ -111,6 +111,8 @@ def verify(host, dialect, password, share_dir):
     try:
         if connection.dialect != dialect:
             raise RuntimeError("Unexpected SMB dialect")
+        if not connection.server_security_mode & 0x0002:
+            raise RuntimeError("Server did not advertise mandatory SMB signing")
         session = Session(connection, "root", password, require_encryption=False,
                           auth_protocol="ntlm")
         session.connect()
@@ -132,7 +134,7 @@ def verify(host, dialect, password, share_dir):
         try:
             handle.write(contents, 0)
         finally:
-            handle.close()
+            handle.close(False)
         if (share_dir / name).read_bytes() != contents:
             raise RuntimeError("SMB written bytes do not match NTFS")
         handle = Open(tree, name)
@@ -148,7 +150,7 @@ def verify(host, dialect, password, share_dir):
             if handle.read(0, len(contents)) != contents:
                 raise RuntimeError("SMB read mismatch")
         finally:
-            handle.close()
+            handle.close(False)
         if (share_dir / name).exists():
             raise RuntimeError("SMB delete-on-close did not remove file")
         print(f"{host} dialect=0x{dialect:04x} signed read/write/delete PASS", flush=True)
@@ -179,7 +181,7 @@ def main():
     password = Path(sys.argv[1]).read_text(encoding="utf-8").strip()
     share_dir = Path(sys.argv[2])
     for host in ("127.0.0.1", "::1"):
-        for dialect in (Dialects.SMB_2_1, Dialects.SMB_3_1_1):
+        for dialect in (Dialects.SMB_2_1_0, Dialects.SMB_3_1_1):
             verify(host, dialect, password, share_dir)
     reject_wrong_password(password)
 
