@@ -49,6 +49,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot set isolated share ACL' }
     & icacls.exe $share /deny ('*' + $guest.SID.Value + ':(OI)(CI)F') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot deny guest identity share access' }
+    Write-Host 'Native NTFS share ACL:'
+    & icacls.exe $share
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect isolated share ACL' }
     $private = Join-Path $rootPath 'var/lib/samba/private'
     & icacls.exe $private /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot protect passdb directory' }
@@ -99,6 +102,10 @@ printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
     cd /smb
     exec 9< .
     printf 'Directory path: '; pwd
+    printf 'Share ownership and POSIX mode: '; stat -c '%a %u %g %F' .
+    printf 'Account mapping: '; getent passwd smbshare
+    printf 'Share ACL as seen by Cygwin:\n'
+    if command -v getfacl >/dev/null 2>&1; then getfacl .; else printf 'getfacl unavailable\n'; fi
     printf 'Cygwin fd target: '; readlink /proc/self/fd/9 || true
     printf 'Direct directory enumeration: '
     if ls -A . >/dev/null; then printf 'PASS\n'; else printf 'FAIL\n'; fi
@@ -112,7 +119,7 @@ printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
 # Explicit IP/netmask entries use Samba's existing manual-interface path.
 # The listener addresses and hosts allow/deny remain exactly loopback-only.
 # IPv6 uses a full mask because this Samba parser treats >2 characters as an address.
-smbd --daemon --foreground --no-process-group --debug-stdout -d 3 -s /etc/samba/smb.conf -p 1445 \
+smbd --daemon --foreground --no-process-group --debug-stdout -d '5 vfs:10 acls:10 auth:1 passdb:1' -s /etc/samba/smb.conf -p 1445 \
     --option='interfaces=127.0.0.1/30 ::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffc' \
     --option='case sensitive=yes' \
     > "$work/smbd.log" 2>&1 &
@@ -165,6 +172,7 @@ def verify(host, dialect, password, share_dir):
             raise RuntimeError("SMB signing not active")
         tree = TreeConnect(session, "\\\\" + host + "\\smb")
         tree.connect()
+        print(f'{host} dialect=0x{dialect:04x} signed authentication and tree connect PASS', flush=True)
         name = "ci-probe-" + uuid.uuid4().hex + ".bin"
         contents = uuid.uuid4().bytes * 64
         handle = Open(tree, name)
