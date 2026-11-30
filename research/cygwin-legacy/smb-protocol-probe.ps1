@@ -76,12 +76,20 @@ printf '%s\n%s\n' "$secret" "$secret" | smbpasswd -L -s -a -c /etc/samba/smb.con
 unset secret
 test -s /var/lib/samba/private/passdb.tdb
 printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
-# Override only the port; do not change the packaged config or host SMB service.
-smbd --foreground --no-process-group -s /etc/samba/smb.conf -p 1445 > "$work/smbd.log" 2>&1 &
+# Cygwin exposes GUID interface names longer than Samba iface_struct.name[16].
+# Explicit IP/netmask entries use Samba's existing manual-interface path.
+# The listener addresses and hosts allow/deny remain exactly loopback-only.
+# IPv6 uses a full mask because this Samba parser treats >2 characters as an address.
+smbd --foreground --no-process-group --debug-stdout -d 3 -s /etc/samba/smb.conf -p 1445 \
+    --option='interfaces=127.0.0.1/30 ::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffc' \
+    > "$work/smbd.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 for attempt in $(seq 1 120); do
-    kill -0 "$pid"
+    if ! kill -0 "$pid" 2>/dev/null; then
+        wait "$pid" || exit "$?"
+        exit 1
+    fi
     if [ -f "$work/stop" ]; then
         printf 'Research smbd stopped on request\n'
         exit 0
