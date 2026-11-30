@@ -193,8 +193,8 @@ if __name__ == "__main__":
     [IO.File]::WriteAllText($clientPath, $client, [Text.UTF8Encoding]::new($false))
     $firstPath = Join-Path $work 'map.sh'
     $secondPath = Join-Path $work 'probe.sh'
-    [IO.File]::WriteAllText($firstPath, ($shell -replace "\x0d\x0a", "\x0a"), [Text.UTF8Encoding]::new($false))
-    [IO.File]::WriteAllText($secondPath, ($second -replace "\x0d\x0a", "\x0a"), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($firstPath, ($shell -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($secondPath, ($second -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
     $wrapper = @'
 param($Root,$Work)
 $ErrorActionPreference = 'Stop'
