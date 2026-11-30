@@ -93,15 +93,35 @@ printf '%s\n%s\n' "$secret" "$secret" | smbpasswd -L -s -a -c /etc/samba/smb.con
 unset secret
 test -s /var/lib/samba/private/passdb.tdb
 printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
+# Compare ordinary directory enumeration against Cygwin's proc-fd view.
+# These diagnostics never alter ACLs or bypass Samba access checks.
+(
+    cd /smb
+    exec 9< .
+    printf 'Directory path: '; pwd
+    printf 'Cygwin fd target: '; readlink /proc/self/fd/9 || true
+    printf 'Direct directory enumeration: '
+    if ls -A . >/dev/null; then printf 'PASS\n'; else printf 'FAIL\n'; fi
+    printf 'Proc-fd directory enumeration: '
+    if ls -A /proc/self/fd/9/ >/dev/null; then printf 'PASS\n'; else printf 'FAIL\n'; fi
+    printf 'Proc-fd traversal: '
+    if (cd /proc/self/fd/9/ && pwd >/dev/null); then printf 'PASS\n'; else printf 'FAIL\n'; fi
+    exec 9<&-
+)
 # Cygwin exposes GUID interface names longer than Samba iface_struct.name[16].
 # Explicit IP/netmask entries use Samba's existing manual-interface path.
 # The listener addresses and hosts allow/deny remain exactly loopback-only.
 # IPv6 uses a full mask because this Samba parser treats >2 characters as an address.
 smbd --daemon --foreground --no-process-group --debug-stdout -d 3 -s /etc/samba/smb.conf -p 1445 \
     --option='interfaces=127.0.0.1/30 ::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffc' \
+    --option='case sensitive=yes' \
     > "$work/smbd.log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+cleanup() {
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+}
+trap cleanup EXIT
 for attempt in $(seq 1 120); do
     if ! kill -0 "$pid" 2>/dev/null; then
         wait "$pid" || exit "$?"
