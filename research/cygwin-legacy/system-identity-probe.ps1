@@ -105,8 +105,16 @@ try {
     $env:PATH = "$Root\bin;$env:SystemRoot\System32;$env:SystemRoot"
     foreach ($file in @('map.sh','probe.sh')) {
         $script = (Join-Path $Work $file).Replace('\','/')
-        & $bash --noprofile --norc $script *>> (Join-Path $Work 'result.txt')
-        if ($LASTEXITCODE -ne 0) { throw "$file failed ($LASTEXITCODE)" }
+        # Windows PowerShell 5.1 treats redirected native stderr as a
+        # terminating NativeCommandError under ErrorActionPreference=Stop.
+        # Capture both streams without changing the shell's exit status.
+        $stdout = Join-Path $Work ($file + '.stdout')
+        $stderr = Join-Path $Work ($file + '.stderr')
+        $process = Start-Process -FilePath $bash -ArgumentList @('--noprofile', '--norc', ('"{0}"' -f $script)) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        foreach ($stream in @($stdout, $stderr)) {
+            Get-Content -LiteralPath $stream | Add-Content -LiteralPath (Join-Path $Work 'result.txt')
+        }
+        if ($process.ExitCode -ne 0) { throw "$file failed ($($process.ExitCode))" }
     }
     $rc = 0
 } catch {
