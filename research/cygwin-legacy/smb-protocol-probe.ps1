@@ -1,6 +1,7 @@
 # 待确认：最小运行环境 smbd 子进程、真实 SMB2/3 及 IPv6 回环。
 # 歧义：高端口回环研究不等于 TCP 445、Win7 实机或完整发布验收。
-# 后续研究：重命名、匿名及非白名单拒绝、正式服务生命周期。
+# 后续研究：重命名、匿名及非白名单拒绝、正式安装和改密入口。
+# 当前实验：仅注册唯一、手动启动的临时 cygrunsrv 服务，测试 SCM 启停和重启。
 # 潜在优化：复用已验证原生 Setup Artifact，不重复编译。
 # 风险：仅一次性 GitHub-hosted Windows Runner；不修改原生 SMB 服务及防火墙。
 # 验证重点：真实 SYSTEM、受限账户、签名、两种 dialect、真实文件读写删除、清理。
@@ -27,6 +28,8 @@ $work = Join-Path $env:RUNNER_TEMP $task
 $created = $false
 $guestCreated = $false
 $registered = $false
+$svc = Join-Path $rootPath "bin/cygrunsrv.exe"
+$cygpath = Join-Path $rootPath "bin/cygpath.exe"
 New-Item -ItemType Directory -Path $work | Out-Null
 # Limit task script and result access to SYSTEM and administrators.
 & icacls.exe $work /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
@@ -104,9 +107,12 @@ printf 'Separate internal guest UID PASS\n'
 [[ $(stat -c '%a' /smb) =~ ^[0-7]*[2367][0-7][0-7]$ ]]
 printf 'Dedicated POSIX share owner and owner-write mode PASS\n'
 work=$(dirname "$0")
-IFS= read -r secret < "$work/secret.txt"
-printf '%s\n%s\n' "$secret" "$secret" | smbpasswd -L -s -a -c /etc/samba/smb.conf smbshare
-unset secret
+# Never reset the password database during a service restart.
+if [ ! -s /var/lib/samba/private/passdb.tdb ]; then
+    IFS= read -r secret < "$work/secret.txt"
+    printf '%s\n%s\n' "$secret" "$secret" | smbpasswd -L -s -a -c /etc/samba/smb.conf smbshare
+    unset secret
+fi
 test -s /var/lib/samba/private/passdb.tdb
 printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
 # Compare ordinary directory enumeration against Cygwin's proc-fd view.
@@ -133,28 +139,10 @@ printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
 # The listener addresses and hosts allow/deny remain exactly loopback-only.
 # IPv6 uses a full mask because this Samba parser treats >2 characters as an address.
 # Allow smbd to create its own session: killkids() signals its process group on exit.
-smbd --daemon --foreground --debug-stdout -d '3 vfs:5 acls:5 auth:1 passdb:1' -s /etc/samba/smb.conf -p 1445 \
+exec smbd --daemon --foreground --debug-stdout -d '3 vfs:5 acls:5 auth:1 passdb:1' -s /etc/samba/smb.conf -p 1445 \
     --option='interfaces=127.0.0.1/30 ::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffc' \
     --option='case sensitive=yes' \
-    > "$work/smbd.log" 2>&1 &
-pid=$!
-cleanup() {
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-}
-trap cleanup EXIT
-for attempt in $(seq 1 120); do
-    if ! kill -0 "$pid" 2>/dev/null; then
-        wait "$pid" || exit "$?"
-        exit 1
-    fi
-    if [ -f "$work/stop" ]; then
-        printf 'Research smbd stopped on request\n'
-        exit 0
-    fi
-    sleep 1
-done
-exit 1
+    >> "$work/smbd.log" 2>&1
 '@
     $client = @'
 import sys
@@ -262,83 +250,97 @@ if __name__ == "__main__":
     $secondPath = Join-Path $work 'probe.sh'
     [IO.File]::WriteAllText($firstPath, ($shell -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText($secondPath, ($second -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
-    $wrapper = @'
-param($Root,$Work)
-$ErrorActionPreference = 'Stop'
-$rc = 1
-try {
-    if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {
-        throw 'Not the real SYSTEM token'
-    }
-    $bash = Join-Path $Root 'bin/bash.exe'
-    $env:PATH = "$Root\bin;$env:SystemRoot\System32;$env:SystemRoot"
-    foreach ($file in @('map.sh','probe.sh')) {
-        $script = (Join-Path $Work $file).Replace('\','/')
-        # Windows PowerShell 5.1 treats redirected native stderr as a
-        # terminating NativeCommandError under ErrorActionPreference=Stop.
-        # Capture both streams without changing the shell's exit status.
-        $stdout = Join-Path $Work ($file + '.stdout')
-        $stderr = Join-Path $Work ($file + '.stderr')
-        $process = Start-Process -FilePath $bash -ArgumentList @('--noprofile', '--norc', ('"{0}"' -f $script)) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-        foreach ($stream in @($stdout, $stderr)) {
-            Get-Content -LiteralPath $stream | Add-Content -LiteralPath (Join-Path $Work 'result.txt')
-        }
-        if ($process.ExitCode -ne 0) { throw "$file failed ($($process.ExitCode))" }
-    }
-    $rc = 0
-} catch {
-    $_ | Out-String | Add-Content (Join-Path $Work 'result.txt')
-} finally {
-    Set-Content -LiteralPath (Join-Path $Work 'exit.txt') -Value $rc
-}
-exit $rc
+    $launcher = @'
+set -euo pipefail
+export PATH=/usr/bin:/bin
+system_dir=$(cygpath -u -S)
+"$system_dir/whoami.exe" /user /fo csv /nh | grep -F '"S-1-5-18"' >/dev/null
+work=$(dirname "$0")
+case "$(id -u)" in
+    18)
+        # First startup only: install the genuine SYSTEM files/db mapping.
+        if [ ! -s /var/lib/samba/private/passdb.tdb ]; then
+            /bin/bash --noprofile --norc "$work/map.sh"
+        fi
+        ;;
+    0) ;;
+    *) exit 1 ;;
+esac
+exec /bin/bash --noprofile --norc "$work/probe.sh"
 '@
-    $wrapperPath = Join-Path $work 'run.ps1'
-    Set-Content -LiteralPath $wrapperPath -Value $wrapper -Encoding utf8
-    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument ('-NoProfile -NonInteractive -File "{0}" -Root "{1}" -Work "{2}"' -f $wrapperPath,$rootPath,$work)
-    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
-    Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings | Out-Null
+    $launcherPath = Join-Path $work 'service.sh'
+    [IO.File]::WriteAllText($launcherPath, ($launcher -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+    if (Get-Service -Name $task -ErrorAction SilentlyContinue) { throw 'Research service already exists' }
+    $launcherUnix = (& $cygpath -u $launcherPath).Trim()
+    if ($LASTEXITCODE -ne 0 -or $launcherUnix -notmatch '^/[^"\r\n]+$') { throw 'Cannot resolve service launcher' }
+    $workUnix = (& $cygpath -u $work).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve service log directory' }
+    & $svc -I $task -p /bin/bash -a ('--noprofile --norc "{0}"' -f $launcherUnix) -t manual -1 "$workUnix/service.stdout" -2 "$workUnix/service.stderr"
+    if ($LASTEXITCODE -ne 0) { throw "cygrunsrv installation failed ($LASTEXITCODE)" }
     $registered = $true
-    Start-ScheduledTask -TaskName $task
-    $deadline = [DateTime]::UtcNow.AddSeconds(30)
-    $exitFile = Join-Path $work 'exit.txt'
-    $ready = $false
-    try {
+    $native = Get-CimInstance Win32_Service -Filter "Name='$task'"
+    if ($native.StartName -ne 'LocalSystem' -or $native.StartMode -ne 'Manual') {
+        throw 'Unexpected research service identity or start mode'
+    }
+    Write-Host 'SCM manual LocalSystem service registration PASS'
+    function Wait-ResearchListener {
+        $deadline = [DateTime]::UtcNow.AddSeconds(45)
         while ([DateTime]::UtcNow -lt $deadline) {
-            if (Test-Path -LiteralPath $exitFile) { throw 'SYSTEM protocol server exited before listening' }
+            if ((Get-Service -Name $task).Status -eq 'Stopped') { throw 'SCM service stopped before listening' }
             $listeners = @(Get-NetTCPConnection -LocalPort 1445 -State Listen -ErrorAction SilentlyContinue)
-            if ($listeners | Where-Object { $_.LocalAddress -notin @('127.0.0.1', '::1') }) {
+            if ($listeners | Where-Object { $_.LocalAddress -notin @('127.0.0.1','::1') }) {
                 throw 'Unexpected non-loopback listener'
             }
             if (($listeners.LocalAddress -contains '127.0.0.1') -and ($listeners.LocalAddress -contains '::1')) {
-                $ready = $true
-                break
+                Write-Host 'SCM dual-stack loopback listeners PASS'
+                return
             }
             Start-Sleep -Seconds 1
         }
-        if (-not $ready) { throw 'IPv4 and IPv6 loopback listeners did not become ready' }
+        throw 'SCM dual-stack listeners did not become ready'
+    }
+    function Stop-ResearchService {
+        if ((Get-Service -Name $task).Status -ne 'Stopped') {
+            & $svc -E $task
+            if ($LASTEXITCODE -ne 0) { throw "cygrunsrv stop failed ($LASTEXITCODE)" }
+        }
+        $service = Get-Service -Name $task
+        $service.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(20))
+        if (Get-NetTCPConnection -LocalPort 1445 -State Listen -ErrorAction SilentlyContinue) {
+            throw 'Listener remained after SCM stop'
+        }
+        Write-Host 'SCM stop and listener removal PASS'
+    }
+    try {
+        & $svc -S $task
+        if ($LASTEXITCODE -ne 0) { throw "cygrunsrv start failed ($LASTEXITCODE)" }
+        Wait-ResearchListener
         & $Python $clientPath (Join-Path $work 'secret.txt') $share
         if ($LASTEXITCODE -ne 0) { throw "SMB client probe failed ($LASTEXITCODE)" }
+        Stop-ResearchService
+        & $svc -S $task
+        if ($LASTEXITCODE -ne 0) { throw "cygrunsrv restart failed ($LASTEXITCODE)" }
+        Wait-ResearchListener
+        & $Python $clientPath (Join-Path $work 'secret.txt') $share
+        if ($LASTEXITCODE -ne 0) { throw "SMB client after restart failed ($LASTEXITCODE)" }
+        Write-Host 'SCM restart and persistent passdb PASS'
+        Stop-ResearchService
+        & $svc -R $task
+        if ($LASTEXITCODE -ne 0) { throw "cygrunsrv removal failed ($LASTEXITCODE)" }
+        $registered = $false
+        if (Get-Service -Name $task -ErrorAction SilentlyContinue) { throw 'Research service still registered' }
+        Write-Host 'SCM removal PASS'
     } finally {
-        New-Item -ItemType File -Force (Join-Path $work 'stop') | Out-Null
-        $deadline = [DateTime]::UtcNow.AddSeconds(15)
-        while (-not (Test-Path -LiteralPath $exitFile) -and [DateTime]::UtcNow -lt $deadline) {
-            Start-Sleep -Seconds 1
-        }
-        foreach ($name in @('result.txt', 'smbd.log')) {
+        foreach ($name in @('service.stdout','service.stderr','smbd.log')) {
             $log = Join-Path $work $name
-            if (Test-Path -LiteralPath $log) {
-                Get-Content -LiteralPath $log | Tee-Object -FilePath $Report -Append
-            }
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Tee-Object -FilePath $Report -Append }
         }
     }
-    if (-not (Test-Path -LiteralPath $exitFile)) { throw 'SYSTEM server did not stop in time' }
-    if ((Get-Content -LiteralPath $exitFile -Raw).Trim() -ne '0') { throw 'SYSTEM protocol probe failed' }
 } finally {
     if ($registered) {
-        Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $task -Confirm:$false
+        Stop-Service -Name $task -ErrorAction SilentlyContinue
+        & $svc -R $task
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Temporary SCM service removal failed; inspect disposable runner logs' }
     }
     if ($guestCreated) { Remove-LocalUser -Name smbguest }
     if ($created) { Remove-LocalUser -Name smbshare }
