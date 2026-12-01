@@ -133,8 +133,41 @@ jobs:
           }
           draft
           final=(samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md SHA256SUMS)
+          # Build the expected formal identities before the first remote mutation.
+          # Missing formal assets are allowed; existing ones must match exactly.
+          : > expected-formal.jsonl
           for file in "${final[@]}"; do
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            size=$(stat -c %s "$file")
+            jq -n --arg name "$file" --arg digest "sha256:$hash" --argjson size "$size" ' {name:$name,digest:$digest,size:$size} ' >> expected-formal.jsonl
+          done
+          jq -s . expected-formal.jsonl > expected-formal.json
+          function check_assets() {
             draft
+            # The new review archive has no assigned asset ID until it is uploaded.
+            # Match its fixed name, digest, size and uploaded state; never allow it in publish.
+            jq -e --arg operation "$RELEASE_OPERATION" --slurpfile formal expected-formal.json '
+              def same($a): .name == $a.name and .digest == $a.digest and .size == $a.size;
+              (.assets | length == ([.[].name] | unique | length)) and
+              (.assets | length == ([.[].id] | unique | length)) and
+              all(.assets[];
+                . as $a |
+                (.id | type == "number") and .id > 0 and .state == "uploaded" and
+                (any($formal[0][]; same($a) and (if .name == "samba-4.25.1-win7-x64.zip" then $a.id == 816768490 else true end)) or
+                  (.id==816219839 and .name=="research-provenance.json" and .digest=="sha256:ebb6b8435047e1c94240df7fc0e5c91d61d85b9d8deb3174783248b4c1aad517" and .size == 957) or
+                  (.id==816219598 and .name=="research-samba-win7-compiled-inputs-run-45965674410.zip" and .digest=="sha256:86142ca73847f20b4f7670f8d518b6a18346ea36ad80e50edc44fe585b68437a" and .size == 30397705) or
+                  (.id==816219716 and .name=="research-samba-offline-repository-candidate-run-46593820425.zip" and .digest=="sha256:eced17c3953e024bb7e3b8a5e6bf14cf30772657f29a046a6054c9eadd6fd083" and .size == 57511364) or
+                  (.id==816219894 and .name=="research-SHA256SUMS.txt" and .digest=="sha256:1430791f62f7d5a403a310b4c193ccd1969edaf6eaef3ad43543b4c1f320ac96" and .size == 343) or
+                  (.id==816424924 and .name=="research-samba-corresponding-source-run-46598604089.zip" and .digest=="sha256:ab565b88fd198f9ff40aed63951d2bc9912e3126b3e3fd7f9048c350eea3a810" and .size == 411742858) or
+                  ($operation == "prepare-draft" and .name == "research-samba-required-source-upstream-review-run-46623410185.zip" and .digest == "sha256:5a9297fd704cc9d6afea399462ce20137398cb8cab56a518319c061a4225397f" and .size == 454614317)))
+            ' release.json >/dev/null || {
+              echo 'BLOCKED: unexpected, conflicting or unapproved Draft attachment' >&2
+              exit 1
+            }
+          }
+          # Recheck before each upload and before each approved deletion.
+          for file in "${final[@]}"; do
+            check_assets
             count=$(jq --arg name "$file" '[.assets[]|select(.name == $name)]|length' release.json)
             if [[ "$count" == 0 ]]; then
               curl --fail-with-body --silent --show-error --request POST \
@@ -152,23 +185,7 @@ jobs:
             rm -- "$file.verify"
           done
           echo 'Final asset upload and download verification PASS'
-          # Reject any unexpected attachment BEFORE performing any deletion.
-          # Never publish an unknown research asset by accident. Allow retries
-          # with a subset of previously approved deletions already completed.
-          draft
-          jq -e '
-            all(.assets[];
-              (.name=="samba-4.25.1-win7-x64.zip" and .id==816768490) or
-              .name=="samba-4.25.1-corresponding-source.zip" or
-              .name=="RELEASE-EVIDENCE.json" or
-              .name=="LICENSE-REVIEW.md" or .name=="SHA256SUMS" or
-              (.id==816219839 and .name=="research-provenance.json" and .digest=="sha256:ebb6b8435047e1c94240df7fc0e5c91d61d85b9d8deb3174783248b4c1aad517") or
-              (.id==816219598 and .name=="research-samba-win7-compiled-inputs-run-45965674410.zip" and .digest=="sha256:86142ca73847f20b4f7670f8d518b6a18346ea36ad80e50edc44fe585b68437a") or
-              (.id==816219716 and .name=="research-samba-offline-repository-candidate-run-46593820425.zip" and .digest=="sha256:eced17c3953e024bb7e3b8a5e6bf14cf30772657f29a046a6054c9eadd6fd083") or
-              (.id==816219894 and .name=="research-SHA256SUMS.txt" and .digest=="sha256:1430791f62f7d5a403a310b4c193ccd1969edaf6eaef3ad43543b4c1f320ac96") or
-              (.id==816424924 and .name=="research-samba-corresponding-source-run-46598604089.zip" and .digest=="sha256:ab565b88fd198f9ff40aed63951d2bc9912e3126b3e3fd7f9048c350eea3a810")
-            )
-          ' release.json >/dev/null
+          check_assets
           if [[ "$RELEASE_OPERATION" == prepare-draft ]]; then
             echo 'Formal attachments verified in existing Draft; no research deletion or public release performed'
             exit 0
@@ -182,7 +199,7 @@ jobs:
             '816219894:research-SHA256SUMS.txt' \
             '816424924:research-samba-corresponding-source-run-46598604089.zip'; do
             IFS=: read -r id name <<< "$entry"
-            draft
+            check_assets
             count=$(jq --argjson id "$id" '[.assets[] | select(.id == $id)] | length' release.json)
             if [[ "$count" == 1 ]]; then
               jq -e --argjson id "$id" --arg name "$name" 'any(.assets[]; .id == $id and .name == $name)' release.json >/dev/null
