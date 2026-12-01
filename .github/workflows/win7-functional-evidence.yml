@@ -41,8 +41,8 @@ jobs:
             jq -e '.head_sha=="b048ec6684a87976c22ffc5452969643b7e48305" and .head_branch=="main" and .head_repository.id==.repository.id and .path==".github/workflows/win7-tcp445-container-research.yml" and .conclusion=="success"' >/dev/null
           gh api "repos/$repo/actions/runs/$container/jobs?per_page=100" |
             jq -e 'any(.jobs[]; .id==142544453593 and .name=="probe" and .conclusion=="success")' >/dev/null
-          gh api "repos/$repo/actions/jobs/142537132539/logs" > native.log
-          gh api "repos/$repo/actions/jobs/142544453593/logs" > container.log
+          gh api --allow-escape-sequences "repos/$repo/actions/jobs/142537132539/logs" > native.log
+          gh api --allow-escape-sequences "repos/$repo/actions/jobs/142544453593/logs" > container.log
           python3 - <<'PY'
           import re
           from pathlib import Path
