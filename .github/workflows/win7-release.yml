@@ -121,6 +121,9 @@ jobs:
           gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/816768490" > installation/samba-4.25.1-win7-x64-candidate.zip
           printf '%s  installation/samba-4.25.1-win7-x64-candidate.zip\n' 'e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499' | sha256sum -c -
           unzip -tq installation/samba-4.25.1-win7-x64-candidate.zip >/dev/null
+          [[ "$(stat -c %s installation/samba-4.25.1-win7-x64-candidate.zip)" == 57472289 ]]
+          # Cache only exact Release assets whose bytes were verified in this run.
+          jq -n '{name:"samba-4.25.1-win7-x64.zip",id:816768490,digest:"sha256:e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499",size:57472289,state:"uploaded"}' > verified-zip-assets.jsonl
           release=464396287
           gh api "repos/$repo/git/matching-refs/tags/4.25.1" | jq -e 'all(.[]; .ref != "refs/tags/4.25.1")' >/dev/null
           function draft() {
@@ -153,6 +156,7 @@ jobs:
             [[ "$(stat -c %s source/samba-4.25.1-corresponding-source.zip)" == "$source_size" ]]
             printf '%s  source/samba-4.25.1-corresponding-source.zip\n' "$source_hash" | sha256sum -c -
             unzip -tq source/samba-4.25.1-corresponding-source.zip >/dev/null
+            jq '{name,id,digest,size,state}' <<< "$source_asset" >> verified-zip-assets.jsonl
           else
             echo "BLOCKED: unsupported release operation" >&2
             exit 1
@@ -221,10 +225,16 @@ jobs:
             hash=$(sha256sum "$file" | cut -d' ' -f1)
             size=$(stat -c %s "$file")
             asset=$(jq -er --arg name "$file" --arg hash "sha256:$hash" --argjson size "$size" '.assets[] | select(.name == $name and .digest == $hash and .size == $size and .state == "uploaded") | .id' release.json)
-            gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > "$file.verify"
-            printf '%s  %s\n' "$hash" "$file.verify" | sha256sum -c -
+            # A new upload or any identity mismatch requires a fresh Release download.
+            # Artifact bytes alone never qualify as verified Release asset evidence.
+            if [[ "$count" == 1 ]] && jq -e -n --slurpfile prior verified-zip-assets.jsonl --arg name "$file" --argjson id "$asset" --arg digest "sha256:$hash" --argjson size "$size" 'any($prior[]; . == {name:$name,id:$id,digest:$digest,size:$size,state:"uploaded"})' >/dev/null; then
+              echo "Reusing verified Release ZIP bytes: $file (asset $asset)"
+            else
+              gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > "$file.verify"
+              printf '%s  %s\n' "$hash" "$file.verify" | sha256sum -c -
+              rm -- "$file.verify"
+            fi
             jq -n --arg name "$file" --argjson id "$asset" '{name:$name,id:$id}' >> verified-formal.jsonl
-            rm -- "$file.verify"
           done
           check_assets true
           echo 'Final asset upload and download verification PASS'
