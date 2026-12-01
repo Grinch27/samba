@@ -52,7 +52,7 @@ jobs:
           git -C zstd fetch --depth=1 https://github.com/facebook/zstd.git refs/tags/v1.5.5
           git -C zstd rev-parse 'FETCH_HEAD^{commit}' > notices/zstd-1.5.5.commit.txt
           git -C zstd archive --format=tar.gz -o "$work/sources/zstd-1.5.5-upstream.tar.gz" 'FETCH_HEAD^{commit}'
-          for entry in 'libsolv:COPYING' 'zstd:LICENSE' 'zstd:COPYING'; do
+          for entry in 'libsolv:LICENSE.BSD' 'zstd:LICENSE' 'zstd:COPYING'; do
             IFS=: read -r name file <<< "$entry"
             git -C "$name" show "FETCH_HEAD:$file" > "notices/$name-$file"
           done
