@@ -80,6 +80,34 @@ jobs:
           Write-Host "Exact candidate ZIP SHA256: $($Matches[1])"
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $dir 'bundle')
           Copy-Item research/cygwin-legacy/managed-client.py (Join-Path $dir 'managed-client.py')
+          # SSPI in Windows containers returned SEC_E_NO_CREDENTIALS for valid
+          # credentials. Use the same smbprotocol tests with pyspnego's NTLM
+          # implementation explicitly selected; signing/dialect/denial checks
+          # are unchanged and the released ZIP is never modified.
+          $client = @'
+          import runpy
+          import sys
+          from pathlib import Path
+
+          import spnego
+
+          original_client = spnego.client
+
+          def ntlm_client(*args, **kwargs):
+              if kwargs.get("protocol") != "ntlm":
+                  raise RuntimeError("Unexpected authentication protocol")
+              kwargs["options"] = kwargs.get("options", spnego.NegotiateOptions.none) | spnego.NegotiateOptions.use_ntlm
+              context = original_client(*args, **kwargs)
+              if type(context).__module__ != "spnego._ntlm":
+                  raise RuntimeError("Pure NTLM backend not selected")
+              return context
+
+          spnego.client = ntlm_client
+          sys.argv[0] = str(Path(__file__).with_name("managed-client.py"))
+          print("Container protocol client uses explicit pyspnego NTLM backend", flush=True)
+          runpy.run_path(sys.argv[0], run_name="__main__")
+          '@
+          [IO.File]::WriteAllText((Join-Path $dir 'container-client.py'),$client,[Text.UTF8Encoding]::new($false))
           Copy-Item -Recurse $env:pythonLocation (Join-Path $dir 'python')
           & python -m pip install --disable-pip-version-check --target (Join-Path $dir 'python\Lib\site-packages') smbprotocol==1.17.0 impacket==0.13.0
           if ($LASTEXITCODE -ne 0) { throw 'Host-only client setup failed' }
@@ -121,7 +149,10 @@ jobs:
               [IO.File]::WriteAllText((Join-Path $root 'etc\samba\manager\port'),"445"+[char]10,(New-Object Text.UTF8Encoding($false)))
               Manage 'Start'
               $env:SAMBA_TEST_PORT = '445'
-              & C:\input\python\python.exe C:\input\managed-client.py $passwordFile (Join-Path $root 'smb')
+              $addresses = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object {$_.Port -eq 445} | ForEach-Object {$_.Address.ToString()})
+              if ($addresses -notcontains '127.0.0.1' -or $addresses -notcontains '::1' -or @($addresses | Where-Object {$_ -notin @('127.0.0.1','::1')}).Count) { throw 'Unexpected Samba TCP 445 listener set' }
+              Write-Host 'Container Samba TCP 445 exact listeners PASS'
+              & C:\input\python\python.exe C:\input\container-client.py $passwordFile (Join-Path $root 'smb')
               if ($LASTEXITCODE -ne 0) { throw 'TCP 445 protocol test failed' }
               Manage 'Stop'
               if (@([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object {$_.Port -eq 445}).Count) { throw 'Container TCP 445 listener remained' }
