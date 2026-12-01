@@ -1,0 +1,103 @@
+# Partial corresponding-source research: exact Fedora SRPMs only where DWARF
+# establishes identity. Do not mistake a distribution release's latest RPMs
+# for the versions actually linked into Setup 2.941. Never publish here.
+name: Collect exact Fedora Setup source evidence
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-setup-fedora-sources.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Recover verified DWARF evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          work="$RUNNER_TEMP/setup-fedora"
+          mkdir -p "$work/evidence" "$work/sources"
+          cd "$work"
+          expected=c43ecc6b1ace1c16980dd6d510255e95c528c533f6fc7acd07d45fedba83db10
+          gh api "repos/$repo/actions/artifacts/15467225250" |
+            jq -e --arg hash "sha256:$expected" '.name == "setup-2.941-license-evidence" and .expired == false and .digest == $hash and .workflow_run.id == 46607064351' >/dev/null
+          gh api "repos/$repo/actions/artifacts/15467225250/zip" > evidence.zip
+          printf '%s  evidence.zip\n' "$expected" | sha256sum -c -
+          unzip -q evidence.zip -d evidence
+          python3 - <<'PY'
+          import collections
+          import re
+          from pathlib import Path
+          evidence = Path("evidence/compile-units.txt").read_text()
+          roots = collections.Counter(re.findall(r"/builddir/build/BUILD/([^/\s]+)", evidence))
+          Path("dwarf-build-roots.txt").write_text("".join(f"{name}\t{count}\n" for name, count in sorted(roots.items())))
+          print("Distinct Fedora build roots:")
+          print(Path("dwarf-build-roots.txt").read_text())
+          print("Other compilation directories:")
+          directories = set()
+          for line in evidence.splitlines():
+              if "DW_AT_comp_dir" not in line or "/builddir/build/BUILD/" in line:
+                  continue
+              path = line.rsplit(": ", 1)[-1].strip()
+              directories.add(path)
+          print("\n".join(sorted(directories)))
+          Path("other-build-directories.txt").write_text("\n".join(sorted(directories)) + "\n")
+          if "Fedora MinGW 14.2.1-4.fc42" not in evidence:
+              raise RuntimeError("Expected exact compiler identification missing")
+          PY
+      - name: Download and verify exact Fedora MinGW GCC source RPM
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/setup-fedora"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rpm
+          export GNUPGHOME="$RUNNER_TEMP/fedora-keys"
+          mkdir -m 700 "$GNUPGHOME"
+          curl -fsSL --retry 2 --max-time 60 https://fedoraproject.org/fedora.gpg -o fedora.gpg
+          gpg --batch --import fedora.gpg
+          fingerprint=B0F4950458F69E1150C6C5EDC8AC4916105EF944
+          gpg --batch --armor --export "$fingerprint" > fedora-42.asc
+          test -s fedora-42.asc
+          gpg --batch --with-colons --show-keys fedora-42.asc | grep -F "$fingerprint"
+          db="$RUNNER_TEMP/fedora-rpmdb"
+          mkdir "$db"
+          rpm --dbpath "$db" --initdb
+          rpm --dbpath "$db" --import fedora-42.asc
+          file=mingw-gcc-14.2.1-4.fc42.src.rpm
+          relative="releases/42/Everything/source/tree/Packages/m/$file"
+          for base in https://archives.fedoraproject.org/pub/archive/fedora/linux https://mirrors.maine.edu/Fedora; do
+            if curl -fSL --retry 1 --max-time 180 "$base/$relative" -o "sources/$file.partial"; then
+              mv "sources/$file.partial" "sources/$file"
+              printf '%s\n' "$base/$relative" > source-url.txt
+              break
+            fi
+          done
+          test -s "sources/$file"
+          rpm --dbpath "$db" -Kv "sources/$file" | tee rpm-signature.txt
+          grep -Ei 'Signature.*(105ef944|c8ac4916105ef944).*: OK' rpm-signature.txt
+          rpm -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n%{LICENSE}\n' "sources/$file" | tee rpm-metadata.txt
+          grep -Eq '^mingw-gcc 14\.2\.1 4\.fc42 (src|nosrc)$' rpm-metadata.txt
+          rpm -qpl "sources/$file" > rpm-source-files.txt
+          (cd sources; sha256sum "$file" > SHA256SUMS)
+          echo 'Exact Fedora GCC source RPM verified; remaining link libraries still under review'
+      - uses: actions/upload-artifact@main
+        if: always()
+        with:
+          name: setup-fedora-source-research
+          path: |
+            ${{ runner.temp }}/setup-fedora/evidence/
+            ${{ runner.temp }}/setup-fedora/sources/
+            ${{ runner.temp }}/setup-fedora/*.txt
+            ${{ runner.temp }}/setup-fedora/fedora-42.asc
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
