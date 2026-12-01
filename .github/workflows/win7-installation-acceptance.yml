@@ -1,5 +1,5 @@
 # Formal manager candidate integration, not a release gate by itself.
-# Disposable Windows only; authorized temporary LanmanServer stop/restore for TCP 445, no firewall changes.
+# Disposable Windows only; authorized temporary native SMB service/driver stop and restore for TCP 445.
 name: Samba Win7 managed installation acceptance
 on:
   push:
@@ -164,6 +164,7 @@ jobs:
             # Never change service start type, registry, firewall or a real target.
             $occupied = @(Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue)
             $restoreNative = $false
+            $restoreDrivers = [System.Collections.Generic.List[string]]::new()
             try {
               if ($occupied.Count -gt 0) {
                 $occupied | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table
@@ -174,13 +175,30 @@ jobs:
                 $restoreNative = $true
                 Stop-Service LanmanServer -ErrorAction Stop
                 (Get-Service LanmanServer).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
-                $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                # Stop the SMB server driver before its network transport.
+                foreach ($name in @('srv2','srvnet')) {
+                  if (-not (Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue)) { break }
+                  $driver = Get-Service -Name $name
+                  if ($driver.Status -eq 'Stopped') { continue }
+                  if ($driver.Status -ne 'Running' -or -not $driver.CanStop) { throw "Driver $name cannot be stopped safely" }
+                  $active = @($driver.DependentServices | Where-Object {$_.Status -ne 'Stopped'})
+                  if ($active.Count -gt 0) {
+                    $active | Select-Object Name,Status | Format-Table
+                    throw "Driver $name has active dependents; no cascading stop allowed"
+                  }
+                  $restoreDrivers.Add($name)
+                  & sc.exe stop $name
+                  if ($LASTEXITCODE -ne 0) { throw "Driver $name stop failed ($LASTEXITCODE)" }
+                  (Get-Service -Name $name).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+                  Write-Host "Temporary native SMB driver stopped: $name"
+                }
+                $deadline = [DateTime]::UtcNow.AddSeconds(15)
                 while (Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue) {
                   if ([DateTime]::UtcNow -ge $deadline) {
                     Get-NetTCPConnection -LocalPort 445 -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table
                     Get-Service LanmanServer | Select-Object Name,Status | Format-Table
                     foreach ($driver in @('srv2','srvnet')) { sc.exe query $driver }
-                    throw 'Native kernel listener remains after LanmanServer stop; no driver changes authorized'
+                    throw 'Native kernel listener remains after authorized SMB service/driver stops'
                   }
                   Start-Sleep -Seconds 1
                 }
@@ -209,6 +227,16 @@ jobs:
                 $remaining = @(Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue)
                 if (@($remaining | Where-Object {$_.OwningProcess -ne 4}).Count -gt 0) {
                   throw 'Unexpected non-native listener before native service restoration'
+                }
+                $restoreDrivers.Reverse()
+                foreach ($name in $restoreDrivers) {
+                  $driver = Get-Service -Name $name
+                  if ($driver.Status -ne 'Running') {
+                    & sc.exe start $name
+                    if ($LASTEXITCODE -ne 0) { throw "Native driver $name restoration failed ($LASTEXITCODE)" }
+                    (Get-Service -Name $name).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+                  }
+                  Write-Host "Native SMB driver restored: $name"
                 }
                 Start-Service LanmanServer -ErrorAction Stop
                 (Get-Service LanmanServer).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
