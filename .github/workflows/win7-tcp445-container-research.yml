@@ -1,0 +1,137 @@
+# Research: native Windows network compartment, no host SMB/driver changes.
+# Scope: exact tested ZIP only; no port publishing, no extra image downloads.
+# Container success is not a Win7 physical-machine result.
+name: Samba TCP 445 isolated Windows compartment research
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-tcp445-container-research.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Test port availability in preinstalled Windows container
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted disposable Windows only' }
+          $images = @(docker image ls --format '{{.Repository}}:{{.Tag}}')
+          if ($LASTEXITCODE -ne 0) { throw 'Docker unavailable' }
+          $images | Write-Host
+          $image = @('mcr.microsoft.com/dotnet/framework/runtime:4.8-windowsservercore-ltsc2022','mcr.microsoft.com/dotnet/framework/aspnet:4.8-windowsservercore-ltsc2022','mcr.microsoft.com/windows/servercore:ltsc2022') | Where-Object { $images -contains $_ } | Select-Object -First 1
+          if (-not $image) { throw 'No cached Server Core image; no image download authorized by this experiment' }
+          $image | Out-File -Encoding ascii -FilePath (Join-Path $env:RUNNER_TEMP 'tcp445-image.txt')
+          $before = @(Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue | Select-Object LocalAddress,OwningProcess)
+          $before | Format-Table
+          $script = @'
+          $ErrorActionPreference = 'Stop'
+          $v4 = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,445)
+          $v6 = New-Object Net.Sockets.TcpListener([Net.IPAddress]::IPv6Loopback,445)
+          try {
+              $v4.ExclusiveAddressUse = $true
+              $v6.ExclusiveAddressUse = $true
+              $v6.Server.DualMode = $false
+              $v4.Start()
+              $v6.Start()
+              foreach ($endpoint in @([Net.IPAddress]::Loopback,[Net.IPAddress]::IPv6Loopback)) {
+                  $client = New-Object Net.Sockets.TcpClient($endpoint.AddressFamily)
+                  try { $client.Connect($endpoint,445); Write-Host "Isolated TCP 445 $endpoint PASS" } finally { $client.Close() }
+              }
+          } finally { $v4.Stop(); $v6.Stop() }
+          '@
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+          docker run --rm --pull never --isolation process --network nat --user ContainerAdministrator $image powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded
+          if ($LASTEXITCODE -ne 0) { throw 'Independent network compartment cannot bind both TCP 445 listeners' }
+          $after = @(Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue | Select-Object LocalAddress,OwningProcess)
+          if (($before | ConvertTo-Json -Compress) -ne ($after | ConvertTo-Json -Compress)) { throw 'Host listener state changed' }
+          Write-Host 'Host native SMB untouched; container TCP 445 availability PASS'
+      - uses: actions/checkout@main
+        with:
+          ref: 015dbd341133af04a3f71a45ffaaf3a079c87e50
+          persist-credentials: false
+      - uses: actions/setup-python@main
+        with:
+          python-version: '3.13'
+      - name: Recover exact accepted one-click ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = '9b8c3f1d673e48bbd231a136785092bd79270b1eea3f10bb7f3e621956661e3e'
+          $a = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/15471905167" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $a.expired -or $a.digest -ne "sha256:$expected" -or $a.workflow_run.id -ne 46617124376 -or $a.name -ne 'samba-win7-install-zip-candidate') { throw 'Wrong accepted candidate' }
+          $dir = Join-Path $env:RUNNER_TEMP 'tcp445-input'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $outer = Join-Path $env:RUNNER_TEMP 'tcp445-outer.zip'
+          # Native cmd preserves binary stdout on Windows PowerShell versions.
+          cmd.exe /d /c "gh api repos/$env:GITHUB_REPOSITORY/actions/artifacts/15471905167/zip > ""$outer"""
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $outer -Algorithm SHA256).Hash -ne $expected) { throw 'Outer artifact mismatch' }
+          Expand-Archive -LiteralPath $outer -DestinationPath $dir
+          $zip = Join-Path $dir 'samba-4.25.1-win7-x64-candidate.zip'
+          $line = (Get-Content -LiteralPath (Join-Path $dir 'SHA256SUMS') -Raw).Trim()
+          if ($line -notmatch '^([a-f0-9]{64})  samba-4\.25\.1-win7-x64-candidate\.zip$' -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Inner ZIP mismatch' }
+          Write-Host "Exact candidate ZIP SHA256: $($Matches[1])"
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $dir 'bundle')
+          Copy-Item research/cygwin-legacy/managed-client.py (Join-Path $dir 'managed-client.py')
+          Copy-Item -Recurse $env:pythonLocation (Join-Path $dir 'python')
+          & python -m pip install --disable-pip-version-check --target (Join-Path $dir 'python\Lib\site-packages') smbprotocol==1.17.0 impacket==0.13.0
+          if ($LASTEXITCODE -ne 0) { throw 'Host-only client setup failed' }
+      - name: Test native TCP 445 using exact one-click package in container
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'tcp445-input'
+          $image = (Get-Content (Join-Path $env:RUNNER_TEMP 'tcp445-image.txt') -Raw).Trim()
+          $script = @'
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\Samba'
+          $bundle = 'C:\input\bundle'
+          $manager = Join-Path $bundle 'management\manage.ps1'
+          $hash = ((Get-Content (Join-Path $bundle 'SHA256SUMS')) | Where-Object {$_ -match '^[a-fA-F0-9]{64}  setup-x86_64\.exe$'}).Substring(0,64)
+          $manifest = (Get-FileHash (Join-Path $bundle 'SHA256SUMS') -Algorithm SHA256).Hash
+          $secretDir = 'C:\acceptance'
+          New-Item -ItemType Directory -Path $secretDir | Out-Null
+          & icacls.exe $secretDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot protect test password' }
+          $passwordFile = Join-Path $secretDir 'password.txt'
+          $password = 'aA1!' + [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+          [IO.File]::WriteAllText($passwordFile,$password+[char]10,(New-Object Text.UTF8Encoding($false)))
+          # Drive the same interactive password prompts through the console input.
+          # No CI-only override and no alteration of the packaged manager.
+          function Manage([string]$action) {
+              $args = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$manager,'-Action',$action,'-Root',$root,'-Bundle',$bundle,'-SetupSha256',$hash,'-ManifestSha256',$manifest)
+              if ($action -eq 'Configure') {
+                  $password,$password | & powershell.exe @args
+              } else { & powershell.exe @args }
+              if ($LASTEXITCODE -ne 0) { throw "Container manager $action failed" }
+          }
+          try {
+              Manage 'Install'
+              Manage 'Configure'
+              Manage 'Start'
+              $env:SAMBA_TEST_PORT = '445'
+              & C:\input\python\python.exe C:\input\managed-client.py $passwordFile (Join-Path $root 'smb')
+              if ($LASTEXITCODE -ne 0) { throw 'TCP 445 protocol test failed' }
+              Manage 'Stop'
+              if (@([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object {$_.Port -eq 445}).Count) { throw 'Container TCP 445 listener remained' }
+              Manage 'Uninstall'
+              Write-Host 'Container native TCP 445 dual-stack SMB acceptance PASS'
+          } finally {
+              Remove-Item -LiteralPath $passwordFile -ErrorAction SilentlyContinue -Force
+              foreach ($name in @('scm.stdout','scm.stderr','service.log')) {
+                  $log = Join-Path $root ('var\log\samba\'+$name)
+                  if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+              }
+          }
+          '@
+          # Read-Host -AsSecureString may reject redirected stdin; do not fake PASS.
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+          docker run --rm --pull never --isolation process --network nat --user ContainerAdministrator --mount "type=bind,source=$dir,target=C:\input,readonly" $image powershell.exe -NoProfile -EncodedCommand $encoded
+          if ($LASTEXITCODE -ne 0) { throw 'Container deployment or protocol gate failed; no release approval' }
