@@ -174,17 +174,18 @@ jobs:
           done
           jq -s . expected-formal.jsonl > expected-formal.json
           function check_assets() {
+            local complete="${1:-false}"
             draft
             # The new review archive has no assigned asset ID until it is uploaded.
             # Match its fixed name, digest, size and uploaded state; never allow it in publish.
-            jq -e --arg operation "$RELEASE_OPERATION" --slurpfile formal expected-formal.json '
+            jq -e --arg operation "$RELEASE_OPERATION" --argjson complete "$complete" --slurpfile formal expected-formal.json '
               def same($a): .name == $a.name and .digest == $a.digest and .size == $a.size;
               (.assets | length == ([.[].name] | unique | length)) and
               (.assets | length == ([.[].id] | unique | length)) and
-              # Publication requires the previously staged complete formal set.
-              # Their identities must match the same locally generated release evidence.
+              # Partial formal sets are valid only while preparing attachments.
+              # Completion and publication require the full set in this same Draft response.
               (.assets as $assets |
-                if $operation == "publish" then
+                if $operation == "publish" or $complete then
                   all($formal[0][]; .name as $name | any($assets[]; .name == $name))
                 else true end) and
               all(.assets[];
@@ -222,8 +223,8 @@ jobs:
             printf '%s  %s\n' "$hash" "$file.verify" | sha256sum -c -
             rm -- "$file.verify"
           done
+          check_assets true
           echo 'Final asset upload and download verification PASS'
-          check_assets
           if [[ "$RELEASE_OPERATION" == prepare-draft ]]; then
             echo 'Formal attachments verified in existing Draft; no research deletion or public release performed'
             exit 0
