@@ -1,0 +1,142 @@
+# Assemble existing required materials without adding runtime dependencies.
+# Scope: libgnurx source/patch equivalence across two Fedora rebuilds, exact
+# zlib upstream tag, previously obtained runtime and Setup materials only.
+# No build, release write, GCC download, or declaration of completed licence review.
+name: Assemble required corresponding source review candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-source-assembly-review.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@main
+        with:
+          ref: 015dbd341133af04a3f71a45ffaaf3a079c87e50
+          persist-credentials: false
+      - name: Reuse verified existing source and notice artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/required-source-assembly"
+          mkdir -p "$work/input" "$work/materials/setup-linked" "$work/output"
+          cd "$work"
+          function acquire() {
+            local id="$1" run="$2" name="$3" digest="$4" dest="$5"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" |
+              jq -e --arg name "$name" --arg hash "sha256:$digest" --argjson run "$run" '.name==$name and .digest==$hash and .expired==false and .workflow_run.id==$run and .workflow_run.repository_id==.workflow_run.head_repository_id and .workflow_run.head_branch=="main"' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "input/$id.zip"
+            printf '%s  input/%s.zip\n' "$digest" "$id" | sha256sum -c -
+            mkdir -p "$dest"
+            unzip -q "input/$id.zip" -d "$dest"
+          }
+          acquire 15462398886 46598604089 samba-corresponding-source-candidate ab565b88fd198f9ff40aed63951d2bc9912e3126b3e3fd7f9048c350eea3a810 runtime
+          (cd runtime; sha256sum -c SHA256SUMS)
+          unzip -q runtime/samba-4.25.1-corresponding-source-candidate.zip -d materials/runtime-and-setup
+          acquire 15471012850 46618371515 setup-required-library-materials 3d172d019f622f212868d8047eb23c3c1979910346aa84714ba4a8f1bff88a5d materials/setup-linked/candidates
+          (cd materials/setup-linked/candidates/sources; sha256sum -c ../SHA256SUMS)
+          acquire 15472480583 46619164327 setup-required-notice-review f25fbc18a58bfe25d1029e87ce8ef74737af9ca51ddaa53ebd9616ac5ae2221c materials/setup-linked/notices
+          acquire 15471379404 46619680027 setup-lgpl-correspondence-evidence 83ccb7c97e38dd319c74c3d3f6bc41d133c9466cece652a11a2e210ff6dbde44 materials/setup-linked/correspondence
+          acquire 15468810596 46611210571 setup-linked-libraries-research da1cf23d81868591657701ad2ea1e53b63c02d84cb9beb59b577da06e0fde744 materials/setup-linked/crt-candidate
+          git -C "$GITHUB_WORKSPACE" archive --format=tar.gz -o "$work/materials/accepted-installation-build-project.tar.gz" HEAD
+      - name: Compare actual libgnurx source payloads across Fedora rebuilds
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/required-source-assembly"
+          cd "$work"
+          mkdir -p libgnurx42 libgnurx43 materials/setup-linked/libgnurx-review
+          evidence="$work/materials/setup-linked/libgnurx-review"
+          if ! command -v rpm2cpio >/dev/null || ! command -v cpio >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends rpm2cpio cpio
+          fi
+          fingerprint=C6E7F081CF80E13146676E88829B606631645531
+          curl -fsSL --retry 2 --max-time 60 https://raw.githubusercontent.com/rpm-software-management/distribution-gpg-keys/main/keys/fedora/RPM-GPG-KEY-fedora-43-primary -o "$evidence/fedora-43.asc"
+          test "$(gpg --batch --with-colons --show-keys "$evidence/fedora-43.asc" | awk -F: '$1=="fpr"{print $10;exit}')" = "$fingerprint"
+          db="$work/rpmdb"
+          mkdir "$db"
+          rpm --dbpath "$db" --initdb
+          rpm --dbpath "$db" --import "$evidence/fedora-43.asc"
+          old="$work/materials/setup-linked/candidates/sources/mingw-libgnurx-2.5.1-38.fc42.src.rpm"
+          new="$work/mingw-libgnurx-2.5.1-39.fc43.src.rpm"
+          curl -fsSL --retry 2 --max-time 90 "https://ap.edge.kernel.org/fedora/releases/43/Everything/source/tree/Packages/m/$(basename "$new")" -o "$new"
+          rpm --dbpath "$db" -Kv "$new" | tee "$evidence/fc43-signature.txt"
+          grep -Ei 'Signature.*(31645531|829b606631645531).*: OK' "$evidence/fc43-signature.txt"
+          rpm --dbpath "$db" -qp --qf '%{NAME}-%{VERSION}-%{RELEASE} %{SOURCEPACKAGE}\n%{LICENSE}\n' "$new" | tee "$evidence/fc43-metadata.txt"
+          grep -Fx 'mingw-libgnurx-2.5.1-39.fc43 1' "$evidence/fc43-metadata.txt"
+          rpm2cpio "$old" | (cd libgnurx42; cpio --extract --make-directories --no-absolute-filenames --quiet)
+          rpm2cpio "$new" | (cd libgnurx43; cpio --extract --make-directories --no-absolute-filenames --quiet)
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import re
+          from pathlib import Path
+          def files(directory):
+              return {str(p.relative_to(directory)):hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in sorted(directory.rglob("*")) if p.is_file() and p.suffix!=".spec"}
+          def recipe(directory):
+              specs = list(directory.glob("*.spec"))
+              if len(specs)!=1:
+                  raise RuntimeError("Unexpected spec set")
+              text=specs[0].read_text().split("%changelog",1)[0]
+              return re.sub(r"(?m)^Release:.*$", "Release: <rebuild>", text)
+          a,b=Path("libgnurx42"),Path("libgnurx43")
+          fa,fb=files(a),files(b)
+          if not fa or not fb:
+              raise RuntimeError("Source payload missing")
+          identical=fa==fb
+          recipe_same=recipe(a)==recipe(b)
+          result={"source_payload_identical":identical,"recipe_excluding_release_and_changelog_identical":recipe_same,
+                  "fc42_files":fa,"fc43_files":fb,"actual_setup_binary_correspondence":"not conclusively established"}
+          Path("materials/setup-linked/libgnurx-review/source-equivalence.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("libgnurx fc42/fc43 source payload identical:",identical)
+          print("libgnurx fc42/fc43 normalized build recipe identical:",recipe_same)
+          if not identical or not recipe_same:
+              print("Source or recipe differs; further targeted upstream clarification required")
+          PY
+      - name: Include zlib source and assemble review-only source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/required-source-assembly"
+          cd "$work"
+          git init -q zlib
+          git -C zlib fetch --depth=1 https://github.com/madler/zlib.git refs/tags/v1.3.2
+          git -C zlib rev-parse 'FETCH_HEAD^{commit}' > materials/setup-linked/zlib-1.3.2-commit.txt
+          git -C zlib show 'FETCH_HEAD:LICENSE' > materials/setup-linked/zlib-1.3.2-LICENSE.txt
+          git -C zlib archive --format=tar.gz -o "$work/materials/setup-linked/zlib-1.3.2.tar.gz" 'FETCH_HEAD^{commit}'
+          cat > materials/REVIEW-STATUS.txt <<'EOF'
+          REVIEW CANDIDATE ONLY - NOT A FINAL SOURCE RELEASE.
+          Runtime source correspondence, original Samba build and Setup tag preserved.
+          Includes actual linked-library source candidates and notices; no new GCC
+          or Setup rebuild, compiler downloads, or runtime dependencies.
+          libgnurx source-payload equivalence evidence does not itself establish which
+          exact archive was linked into Setup. COPR patches, LGPL relinking and other
+          actual distribution obligations remain subject to final review.
+          Do not use this archive to mark a release licence gate complete.
+          EOF
+          cd materials
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > "$work/output/SOURCE-SHA256SUMS"
+          cp "$work/output/SOURCE-SHA256SUMS" SOURCE-SHA256SUMS
+          zip -q -0 -r "$work/output/samba-4.25.1-corresponding-source-review.zip" .
+          cd "$work/output"
+          sha256sum samba-4.25.1-corresponding-source-review.zip > SHA256SUMS
+          unzip -tq samba-4.25.1-corresponding-source-review.zip >/dev/null
+          echo 'Required material assembly PASS; final correspondence and release approval remain separate'
+      - uses: actions/upload-artifact@main
+        with:
+          name: samba-required-source-review-candidate
+          path: ${{ runner.temp }}/required-source-assembly/output/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
