@@ -64,6 +64,39 @@ jobs:
           cat source-commit.txt
           grep -E 'mingw|static|upx|gcrypt|solv|zstd|bzip|lzma|zlib' README configure.ac Makefile.am | head -100 || true
           head -100 unique-build-paths.txt
+          # Map named version symbols from the debug file to the authenticated
+          # uncompressed PE. Do not infer exact RPM builds from version strings.
+          nm --defined-only setup-2.941.x86_64.dbg > symbols.txt
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          pattern = re.compile(r"^(?:_)?(?:zlibVersion|zlibCompileFlags|ZSTD_versionNumber|ZSTD_versionString|lzma_version_number|lzma_version_string|gcry_check_version|gpg_error_check_version|gpgrt_check_version|BZ2_bzlibVersion|solv_version|solv_versionstring|solv_toolversion|solv_version_major|solv_version_minor|solv_version_patch|pthread_win32_getabstime_np)$")
+          binary = "setup-2.941-uncompressed.x86_64.exe"
+          evidence = []
+          for line in Path("symbols.txt").read_text(errors="replace").splitlines():
+              fields = line.split()
+              if len(fields) != 3 or not pattern.fullmatch(fields[2]):
+                  continue
+              address, kind, name = fields
+              try:
+                  start = int(address, 16)
+              except ValueError:
+                  continue
+              end = start + 64
+              section = ["-d"] if kind.lower() == "t" else ["-s"]
+              cmd = ["objdump", *section, f"--start-address={start:#x}",
+                     f"--stop-address={end:#x}", binary]
+              evidence.append(f"{name} {kind} {start:#x}\n" +
+                              subprocess.check_output(cmd, text=True, errors="replace"))
+          Path("linked-version-symbols.txt").write_text("\n".join(evidence))
+          print("\n".join(evidence))
+          PY
+          strings -a setup-2.941-uncompressed.x86_64.exe |
+            grep -Ei '(^[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.+~-]+)?$|libgcrypt [0-9]|libsolv [0-9]|liblzma [0-9]|zstd [0-9]|zlib [0-9]|bzip2.*[0-9]\.[0-9]|libgpg-error [0-9]|mingw-w64 [0-9])' |
+            sort -u > linked-version-strings.txt || true
+          cat linked-version-strings.txt
           echo 'Setup build provenance evidence collected; static source correspondence still requires review'
       - uses: actions/upload-artifact@main
         with:
