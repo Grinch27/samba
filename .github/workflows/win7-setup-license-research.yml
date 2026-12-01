@@ -31,8 +31,10 @@ jobs:
           for file in setup-2.941.x86_64.dbg setup-2.941-uncompressed.x86_64.exe setup-2.941-uncompressed.x86_64.exe.sig; do
             curl -fsSL --retry 2 --max-time 120 "https://cygwin.com/setup/$file" -o "$file"
             awk -v f="$file" '$2 == f || $2 == "*" f {print}' upstream-sha512.sum > "$file.sum"
-            test -s "$file.sum"
-            sha512sum -c "$file.sum"
+            if [[ "$file" == *-uncompressed.x86_64.exe ]]; then
+              test -s "$file.sum"
+              sha512sum -c "$file.sum"
+            fi
           done
           export GNUPGHOME="$RUNNER_TEMP/setup-license-gnupg"
           mkdir -m 700 "$GNUPGHOME"
@@ -42,13 +44,26 @@ jobs:
           grep -E '^\[GNUPG:\] VALIDSIG .*56405CF6FCC81574682A5D561A698DE9E2E56300( |$)' signature.txt
           objdump -p setup-2.941-uncompressed.x86_64.exe > pe-imports.txt
           objdump -s -j .gnu_debuglink setup-2.941-uncompressed.x86_64.exe > debug-link.txt
+          objcopy --dump-section .gnu_debuglink=debug-link.bin setup-2.941-uncompressed.x86_64.exe inspected.exe
+          python3 - <<'PY'
+          import struct
+          import zlib
+          from pathlib import Path
+          link = Path("debug-link.bin").read_bytes()
+          end = link.index(b"\0")
+          expected, = struct.unpack_from("<I", link, (end + 4) & ~3)
+          actual = zlib.crc32(Path("setup-2.941.x86_64.dbg").read_bytes())
+          if actual != expected:
+              raise ValueError("Debug link CRC mismatch")
+          print(f"Signed executable debuglink CRC matches: {actual:08x}")
+          PY
           objdump --dwarf=info setup-2.941.x86_64.dbg |
             awk '/DW_TAG_compile_unit/{cu=1;next} /DW_TAG_/{cu=0} cu && /DW_AT_(name|comp_dir|producer)/{print}' > compile-units.txt
           test -s compile-units.txt
           grep -E 'DW_AT_(comp_dir|producer)' compile-units.txt | sort -u > unique-build-paths.txt
           cat source-commit.txt
           grep -E 'mingw|static|upx|gcrypt|solv|zstd|bzip|lzma|zlib' README configure.ac Makefile.am | head -100 || true
-          cat unique-build-paths.txt | head -100
+          head -100 unique-build-paths.txt
           echo 'Setup build provenance evidence collected; static source correspondence still requires review'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
