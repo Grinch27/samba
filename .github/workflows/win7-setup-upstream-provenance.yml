@@ -28,6 +28,10 @@ jobs:
           git -C setup ls-files | grep -Ei '(^README|^COPYING|^\.github/|^\.gitlab|(^|/)(build|release|bootstrap|deploy|upload)[^/]*\.(sh|yml|yaml|py)$)' || true
           echo 'Official Fedora dependency instructions:'
           grep -nEi 'Fedora|copr|mingw.*(static|gcc|headers)|releas|source|configure' setup/README | head -100 || true
+          echo 'Official Fedora CI recipe:'
+          cat setup/.github/workflows/fedora.yml
+          echo 'Official packaging scripts:'
+          git -C setup ls-files packaging-scripts
           echo 'Upstream release and CI references:'
           git -C setup grep -nEi 'copr|dnf.*install|fedora:[0-9]|rpm -qa|rpm -q|mingw-libsolv|mingw-zstd' -- README .github .gitlab-ci.yml '*.sh' || true
           # The upstream README identifies these two maintainer COPR recipes.
@@ -62,6 +66,22 @@ jobs:
           PY
             else
               echo 'Maintainer COPR project metadata unavailable'
+            fi
+            # Restrict build lookup to the two README-listed projects.
+            api="https://copr.fedorainfracloud.org/api_3/build/list?ownername=jturney&projectname=$library&limit=100"
+            if curl -fsS --max-time 25 "$api" -o "$library.builds.json"; then
+              python3 - "$library.builds.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          d = json.loads(Path(sys.argv[1]).read_text())
+          rows = d.get("items", [])
+          print("Build count returned:", len(rows), "pagination:", d.get("meta"))
+          for row in rows:
+              source = row.get("source_package") or {}
+              print(json.dumps({k:row.get(k) for k in ("id","state","submitted_on","ended_on","source_package","chroots")},sort_keys=True))
+          PY
+            else
+              echo 'Maintainer COPR build history unavailable'
             fi
           done
           echo 'Upstream evidence collection complete; unavailable provenance remains unknown.'
