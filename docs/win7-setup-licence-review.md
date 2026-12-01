@@ -38,3 +38,15 @@ Run 46619680027 corroborates the two LGPL library source candidates using signed
 ## Remaining release decision
 
 Provide complete required notices and source/relinking materials for the actual GPL/LGPL portions of Setup. Resolve libgnurx correspondence and any necessary modifications to the linked sources; retain the sources/recipes required to build the covered executable. Do not expand this into a toolchain audit. Do not use this partial review as deployment/release/4.25.1.json approval. Final publication remains blocked until the actual required materials are assembled and reviewed.
+
+## 2026-12-01: required-source assembly completed
+
+Run [46622232389](https://github.com/Grinch27/samba/actions/runs/46622232389) recovered all five fixed source/notice inputs, verified the signed Fedora 43 libgnurx SRPM, and compared the extracted non-spec payload with the already collected Fedora 42 SRPM. The payload including source and patches is identical. The normalized spec recipes (excluding release and changelog) are not identical. This resolves the source-payload difference between those candidates, not the provenance of the actual linked libgnurx object.
+
+The combined review-only source archive includes the original fixed runtime/Setup sources, accepted installation project source, linked-library sources and notices, zlib v1.3.2 source, and the correspondence evidence. It is available as [Artifact 15473831227](https://github.com/Grinch27/samba/actions/runs/46622232389/artifacts/15473831227), outer SHA-256 `798fc0feea1100615f84f0ca35aa6e557fce3cc340fa50c0cc8b5a20f69e4c38`, 448296759 bytes, expires 2026-12-08T10:01:04Z. The archive explicitly identifies itself as a review candidate, not a final corresponding-source release.
+
+Remaining actual gap: obtain reliable confirmation of the Setup 2.941 build inputs and any modifications not included in these candidates, and ensure the GPL/LGPL source and applicable relinking obligations are met. Upstream's official source/build instructions are at https://sourceware.org/cygwin-apps/setup.html. No further GCC/toolchain-wide audit or rebuild is required by this project scope. A source provenance statement from the upstream maintainer could resolve the remaining uncertainty more directly than repeating binary comparisons. No external message has been sent.
+
+The fixed tested installation ZIP is already in Draft 464396287, asset 816768490, SHA-256 `e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499`. Functional acceptance Run 46620210703, preservation Run 46620787682. Do not repeat functional tests or rebuild. The final source gate remains open. Do not create a final affirmative review record based only on the above candidate.
+
+The release workflow now has separate `prepare-draft` and `publish` operations. Both require the completed source/licence gate; only the latter may delete the five enumerated research assets or make the release public, with separate explicit user authorization. Keep the original research assets and Draft unchanged unless separately authorized.
