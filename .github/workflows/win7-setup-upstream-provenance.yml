@@ -1,0 +1,67 @@
+# Bounded, read-only upstream provenance review. No rebuild or new runtime dependencies.
+# No release write, source archive upload, research backup, deletion, or publication.
+name: Inspect upstream Setup 2.941 build provenance
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-setup-upstream-provenance.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  provenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read official release build instructions and linked-source recipes
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          cd "$RUNNER_TEMP"
+          git init -q setup
+          git -C setup fetch --depth=1 https://sourceware.org/git/cygwin-apps/setup.git refs/tags/release_2.941
+          git -C setup checkout --detach FETCH_HEAD
+          git -C setup log -1 --format='Setup source: %H %cI %s'
+          echo 'Upstream build / release files:'
+          git -C setup ls-files | grep -Ei '(^README|^COPYING|^\.github/|^\.gitlab|(^|/)(build|release|bootstrap|deploy|upload)[^/]*\.(sh|yml|yaml|py)$)' || true
+          echo 'Official Fedora dependency instructions:'
+          grep -nEi 'Fedora|copr|mingw.*(static|gcc|headers)|releas|source|configure' setup/README | head -100 || true
+          echo 'Upstream release and CI references:'
+          git -C setup grep -nEi 'copr|dnf.*install|fedora:[0-9]|rpm -qa|rpm -q|mingw-libsolv|mingw-zstd' -- README .github .gitlab-ci.yml '*.sh' || true
+          # The upstream README identifies these two maintainer COPR recipes.
+          # Use only ordinary public Git and COPR read endpoints, not access-control workarounds.
+          for library in mingw-libsolv mingw-zstd; do
+            echo "=== $library ==="
+            remote="https://sourceware.org/git/cygwin-rpm-copr/$library.git"
+            if timeout 30 git ls-remote "$remote" HEAD refs/heads/main refs/heads/master > "$library.refs"; then
+              if test -s "$library.refs"; then
+                cat "$library.refs"
+                git init -q "$library"
+                if timeout 30 git -C "$library" fetch --depth=1 "$remote" HEAD; then
+                  git -C "$library" checkout --detach FETCH_HEAD
+                  git -C "$library" log -1 --format='%H %cI %s'
+                  git -C "$library" ls-files
+                  git -C "$library" grep -nEi '^(Version|Release|Source[0-9]*|Patch[0-9]*|License):|%patch|%autosetup|%autopatch|%prep|%build' -- '*.spec' || true
+                fi
+              fi
+            else
+              echo 'Official recipe Git endpoint unavailable'
+            fi
+            url="https://copr.fedorainfracloud.org/api_3/project?ownername=jturney&projectname=$library"
+            if curl --fail --silent --show-error --max-time 20 "$url" -o "$library.json"; then
+              python3 - "$library.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          d = json.loads(Path(sys.argv[1]).read_text())
+          for name in ("name", "ownername", "description", "homepage", "contact", "chroot_repos"):
+              if name in d and name != "contact":
+                  print(name, repr(d[name]))
+          PY
+            else
+              echo 'Maintainer COPR project metadata unavailable'
+            fi
+          done
+          echo 'Upstream evidence collection complete; unavailable provenance remains unknown.'
