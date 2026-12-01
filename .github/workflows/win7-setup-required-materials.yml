@@ -1,0 +1,71 @@
+# Only linked Setup libraries with source/notice obligations.
+# No compiler rebuild, GCC package download, runtime package changes or publication.
+# Matching version candidates are not a declaration of exact build correspondence.
+name: Collect required Setup library licence materials
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-setup-required-materials.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Collect signed source candidates for linked libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/setup-required"
+          mkdir -p "$work/sources" "$work/notices"
+          cd "$work"
+          export GNUPGHOME="$RUNNER_TEMP/setup-required-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          curl -fsSL --retry 2 --max-time 60 https://raw.githubusercontent.com/rpm-software-management/distribution-gpg-keys/main/keys/fedora/RPM-GPG-KEY-fedora-42-primary -o fedora-42.asc
+          fingerprint=B0F4950458F69E1150C6C5EDC8AC4916105EF944
+          actual=$(gpg --batch --with-colons --show-keys fedora-42.asc | awk -F: '$1=="fpr"{print $10;exit}')
+          test "$actual" = "$fingerprint"
+          db="$RUNNER_TEMP/setup-required-rpmdb"
+          mkdir "$db"
+          rpm --dbpath "$db" --initdb
+          rpm --dbpath "$db" --import fedora-42.asc
+          base=https://mirrors.maine.edu/Fedora/releases/42/Everything/source/tree/Packages/m
+          for nvr in mingw-libgcrypt-1.10.3-4.fc42 mingw-libgpg-error-1.36-16.fc42 mingw-libgnurx-2.5.1-38.fc42 mingw-xz-5.2.4-14.fc42 mingw-bzip2-1.0.8-15.fc42 mingw-winpthreads-12.0.0-4.fc42; do
+            file="$nvr.src.rpm"
+            curl -fsSL --retry 2 --max-time 90 "$base/$file" -o "sources/$file"
+            rpm --dbpath "$db" -Kv "sources/$file" | tee "notices/$nvr.signature.txt"
+            grep -Ei 'Signature.*(105ef944|c8ac4916105ef944).*: OK' "notices/$nvr.signature.txt"
+            rpm --dbpath "$db" -qp --qf '%{NAME}-%{VERSION}-%{RELEASE} %{SOURCEPACKAGE}\n%{LICENSE}\n' "sources/$file" | tee "notices/$nvr.metadata.txt"
+            grep -Fx "$nvr 1" "notices/$nvr.metadata.txt"
+            rpm --dbpath "$db" -qpl "sources/$file" > "notices/$nvr.files.txt"
+          done
+          # The upstream Setup README identifies custom COPR builds for libsolv
+          # and zstd. Their exact Fedora release cannot be inferred from a tag.
+          git init -q libsolv
+          git -C libsolv fetch --depth=1 https://github.com/openSUSE/libsolv.git refs/tags/0.7.22
+          git -C libsolv rev-parse 'FETCH_HEAD^{commit}' > notices/libsolv-0.7.22.commit.txt
+          git -C libsolv archive --format=tar.gz -o "$work/sources/libsolv-0.7.22-upstream.tar.gz" 'FETCH_HEAD^{commit}'
+          git init -q zstd
+          git -C zstd fetch --depth=1 https://github.com/facebook/zstd.git refs/tags/v1.5.5
+          git -C zstd rev-parse 'FETCH_HEAD^{commit}' > notices/zstd-1.5.5.commit.txt
+          git -C zstd archive --format=tar.gz -o "$work/sources/zstd-1.5.5-upstream.tar.gz" 'FETCH_HEAD^{commit}'
+          for entry in 'libsolv:COPYING' 'zstd:LICENSE' 'zstd:COPYING'; do
+            IFS=: read -r name file <<< "$entry"
+            git -C "$name" show "FETCH_HEAD:$file" > "notices/$name-$file"
+          done
+          (cd sources; sha256sum * > ../SHA256SUMS)
+          echo 'Targeted source and notice candidates collected; exact linked build correspondence remains open.'
+      - uses: actions/upload-artifact@main
+        if: always()
+        with:
+          name: setup-required-library-materials
+          path: |
+            ${{ runner.temp }}/setup-required/sources/
+            ${{ runner.temp }}/setup-required/notices/
+            ${{ runner.temp }}/setup-required/SHA256SUMS
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
