@@ -1,0 +1,93 @@
+# Only the two maintainer COPR source packages explicitly listed in Setup 2.941.
+# Reuse the existing source review candidate. No rebuilding or release mutations.
+# COPR HTTPS/API provenance and RPM payload checks are not a claim of RPM signature.
+name: Collect upstream Setup COPR corresponding-source candidates
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-setup-copr-source.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Obtain maintainer COPR source RPMs and actual patch recipes
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/setup-copr-sources"
+          mkdir -p "$work/materials" "$work/output"
+          cd "$work"
+          if ! command -v rpm2cpio >/dev/null || ! command -v cpio >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends rpm2cpio cpio
+          fi
+          for entry in 'mingw-libsolv:0.7.22-2:4735265' 'mingw-zstd:1.5.5-6:6984827'; do
+            IFS=: read -r name version build <<< "$entry"
+            dir="$work/materials/$name"
+            mkdir -p "$dir/payload"
+            curl -fsSL --max-time 30 "https://copr.fedorainfracloud.org/api_3/build/$build" -o "$dir/build.json"
+            jq -e --arg name "$name" --arg version "$version" --argjson id "$build" '
+              .id==$id and .state=="succeeded" and .source_package.name==$name and
+              .source_package.version==$version and (.chroots|index("fedora-42-x86_64")!=null)
+            ' "$dir/build.json" >/dev/null
+            source_url=$(jq -er .source_package.url "$dir/build.json")
+            file="$name-$version.src.rpm"
+            [[ "$source_url" == "https://download.copr.fedorainfracloud.org/results/jturney/$name/srpm-builds/"*"/$file" ]]
+            curl -fsSL --retry 1 --max-time 90 "$source_url" -o "$dir/$file"
+            rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE} %{SOURCEPACKAGE}\n%{LICENSE}\n' "$dir/$file" | tee "$dir/rpm-metadata.txt"
+            grep -Fx "$name-$version 1" "$dir/rpm-metadata.txt"
+            rpm -Kv "$dir/$file" | tee "$dir/rpm-verification.txt" || true
+            # Copr source packages may be unsigned. Reject actual bad digests;
+            # a missing public key or signature is disclosed rather than waived.
+            if grep -Ei '(digest|payload).*(BAD|NOT OK|FAILED)' "$dir/rpm-verification.txt"; then exit 1; fi
+            grep -Ei 'Payload SHA256 digest: OK|Payload SHA512 digest: OK' "$dir/rpm-verification.txt"
+            rpm2cpio "$dir/$file" | (cd "$dir/payload"; cpio --extract --make-directories --no-absolute-filenames --quiet)
+            (cd "$dir/payload"; find . -type f -print0 | sort -z | xargs -0 sha256sum > ../payload-SHA256SUMS)
+            find "$dir/payload" -name '*.spec' -type f -exec grep -nEi '^(Version|Release|Source[0-9]*|Patch[0-9]*|License):|%patch|%autosetup|%autopatch|%prep|%build' {} \;
+            echo "$name maintainer COPR source payload recovered"
+          done
+          # Append only the newly obtained source recipes to the previous candidate.
+          # Preserve the candidate's explicit non-final status.
+          expected=798fc0feea1100615f84f0ca35aa6e557fce3cc340fa50c0cc8b5a20f69e4c38
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15473831227" |
+            jq -e --arg digest "sha256:$expected" '.name=="samba-required-source-review-candidate" and .expired==false and .digest==$digest and .workflow_run.id==46622232389' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15473831227/zip" > previous.zip
+          printf '%s  previous.zip\n' "$expected" | sha256sum -c -
+          unzip -q previous.zip -d previous
+          (cd previous; sha256sum -c SHA256SUMS)
+          unzip -q previous/samba-4.25.1-corresponding-source-review.zip -d combined
+          mkdir -p combined/setup-linked/maintainer-copr
+          cp -a materials/. combined/setup-linked/maintainer-copr/
+          cat >> combined/REVIEW-STATUS.txt <<'EOF'
+
+          Upstream README and packaging-scripts/fedora-prereqs-install.sh identify
+          the jturney/mingw-libsolv and jturney/mingw-zstd COPR projects.
+          Source RPMs from successful builds 4735265 and 6984827 are retained,
+          including actual source tarballs, patches, recipes and API metadata.
+          This establishes maintainer source provenance, not an exact release
+          build manifest or blanket licence approval.
+          EOF
+          cd combined
+          rm -f SOURCE-SHA256SUMS
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > "$work/output/SOURCE-SHA256SUMS"
+          cp "$work/output/SOURCE-SHA256SUMS" SOURCE-SHA256SUMS
+          zip -q -0 -r "$work/output/samba-4.25.1-corresponding-source-review.zip" .
+          cd "$work/output"
+          sha256sum samba-4.25.1-corresponding-source-review.zip > SHA256SUMS
+          unzip -tq samba-4.25.1-corresponding-source-review.zip >/dev/null
+          echo 'Upstream COPR source and patch assembly complete; final review remains separate'
+      - uses: actions/upload-artifact@main
+        with:
+          name: samba-required-source-upstream-review
+          path: ${{ runner.temp }}/setup-copr-sources/output/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
