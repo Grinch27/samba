@@ -203,6 +203,8 @@ jobs:
               exit 1
             }
           }
+          # Record only assets whose downloaded bytes passed verification in this run.
+          : > verified-formal.jsonl
           # Recheck before each upload and before each approved deletion.
           for file in "${final[@]}"; do
             check_assets
@@ -221,6 +223,7 @@ jobs:
             asset=$(jq -er --arg name "$file" --arg hash "sha256:$hash" --argjson size "$size" '.assets[] | select(.name == $name and .digest == $hash and .size == $size and .state == "uploaded") | .id' release.json)
             gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > "$file.verify"
             printf '%s  %s\n' "$hash" "$file.verify" | sha256sum -c -
+            jq -n --arg name "$file" --argjson id "$asset" '{name:$name,id:$id}' >> verified-formal.jsonl
             rm -- "$file.verify"
           done
           check_assets true
@@ -245,8 +248,14 @@ jobs:
               gh api --method DELETE "repos/$repo/releases/assets/$id"
             elif [[ "$count" != 0 ]]; then exit 1; fi
           done
-          draft
-          jq -e '([.assets[].name] | sort) == (["samba-4.25.1-win7-x64.zip","samba-4.25.1-corresponding-source.zip","RELEASE-EVIDENCE.json","LICENSE-REVIEW.md","SHA256SUMS"] | sort)' release.json >/dev/null
+          # Use the same latest Draft response for full identity and verified-ID checks.
+          check_assets true
+          jq -e --slurpfile verified verified-formal.jsonl '
+            ([.assets[] | {name,id}] | sort_by(.name)) == ($verified | sort_by(.name))
+          ' release.json >/dev/null || {
+            echo "BLOCKED: Draft assets differ from the exact verified formal set" >&2
+            exit 1
+          }
           notes='Experimental Windows 7 SP1 x64 pre-release. Native management and whitelist tested on Windows Server 2022 hosted Runner; TCP 445 tested in a Windows process-isolated container. Actual Win7 hardware and LAN access not tested. Default loopback, explicit password and manual SCM service. Native SMB/firewall are not modified by the installer. See bundled management instructions, release evidence, source archive and checksums. Case-sensitive share behavior is a known compatibility constraint.'
           jq -n --arg sha "$target" --arg notes "$notes" '{tag_name:"4.25.1",name:"4.25.1",target_commitish:$sha,body:$notes,draft:false,prerelease:true,make_latest:"false"}' > publish.json
           gh api --method PATCH "repos/$repo/releases/$release" --input publish.json > published.json
