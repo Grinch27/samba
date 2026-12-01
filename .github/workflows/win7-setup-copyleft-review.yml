@@ -1,0 +1,181 @@
+# Targeted correspondence review: only three LGPL libraries already collected.
+# Compare linked code against signed Fedora static packages without recompilation.
+# Relocation-masked function matches are corroborating evidence, not full proof.
+name: Review Setup LGPL static source correspondence
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-setup-copyleft-review.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Obtain authenticated executable and exact candidate library objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/lgpl-review"
+          mkdir -p "$work"
+          cd "$work"
+          export GNUPGHOME="$RUNNER_TEMP/lgpl-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          curl -fsSL --retry 2 --max-time 60 https://cygwin.com/key/pubring.asc -o cygwin.asc
+          gpg --batch --import cygwin.asc
+          for name in setup-2.941-uncompressed.x86_64.exe setup-2.941-uncompressed.x86_64.exe.sig setup-2.941.x86_64.dbg; do
+            curl -fsSL --retry 2 --max-time 120 "https://cygwin.com/setup/$name" -o "$name"
+          done
+          gpg --batch --status-fd 1 --verify setup-2.941-uncompressed.x86_64.exe.sig setup-2.941-uncompressed.x86_64.exe > setup-signature.txt
+          grep -E '^\[GNUPG:\] VALIDSIG .*56405CF6FCC81574682A5D561A698DE9E2E56300( |$)' setup-signature.txt
+          objcopy --dump-section .gnu_debuglink=debug-link.bin setup-2.941-uncompressed.x86_64.exe inspected.exe
+          python3 - <<'PY'
+          import struct, zlib
+          from pathlib import Path
+          data = Path("debug-link.bin").read_bytes()
+          end = data.index(b"\0")
+          expected, = struct.unpack_from("<I", data, (end+4)&~3)
+          assert zlib.crc32(Path("setup-2.941.x86_64.dbg").read_bytes()) == expected
+          PY
+          nm --defined-only setup-2.941.x86_64.dbg > symbols.txt
+          if ! command -v rpm2cpio >/dev/null || ! command -v cpio >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends rpm2cpio cpio
+          fi
+          curl -fsSL --retry 2 --max-time 60 https://raw.githubusercontent.com/rpm-software-management/distribution-gpg-keys/main/keys/fedora/RPM-GPG-KEY-fedora-42-primary -o fedora.asc
+          fingerprint=B0F4950458F69E1150C6C5EDC8AC4916105EF944
+          test "$(gpg --batch --with-colons --show-keys fedora.asc | awk -F: '$1=="fpr"{print $10;exit}')" = "$fingerprint"
+          mkdir rpmdb
+          db="$work/rpmdb"
+          rpm --dbpath "$db" --initdb
+          rpm --dbpath "$db" --import fedora.asc
+          base=https://mirrors.maine.edu/Fedora/releases/42/Everything/x86_64/os/Packages/m
+          for entry in 'libgcrypt:1.10.3-4.fc42' 'libgpg-error:1.36-16.fc42' 'libgnurx:2.5.1-38.fc42'; do
+            IFS=: read -r name version <<< "$entry"
+            file="mingw64-$name-static-$version.noarch.rpm"
+            curl -fsSL --retry 2 --max-time 90 "$base/$file" -o "$file"
+            rpm --dbpath "$db" -Kv "$file" > "$name.signature.txt"
+            grep -Ei 'Signature.*(105ef944|c8ac4916105ef944).*: OK' "$name.signature.txt"
+            rpm --dbpath "$db" -qp --qf '%{SOURCERPM}\n' "$file" | tee "$name.source.txt"
+            grep -Fx "mingw-$name-$version.src.rpm" "$name.source.txt"
+            mkdir "$name"
+            rpm2cpio "$file" | (cd "$name"; cpio --extract --make-directories --no-absolute-filenames --quiet)
+            find "$name" -name '*.a' -print | tee "$name.archives.txt"
+            test -s "$name.archives.txt"
+            while IFS= read -r archive; do objdump -dr "$archive"; done < "$name.archives.txt" > "$name.disasm"
+          done
+      - name: Compare relocation-independent bytes with actual linked functions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/lgpl-review"
+          python3 - <<'PY'
+          import collections
+          import json
+          import re
+          import struct
+          from pathlib import Path
+
+          data = Path("setup-2.941-uncompressed.x86_64.exe").read_bytes()
+          pe = struct.unpack_from("<I", data, 0x3c)[0]
+          count = struct.unpack_from("<H", data, pe+6)[0]
+          opt_size = struct.unpack_from("<H", data, pe+20)[0]
+          opt = pe+24
+          base = struct.unpack_from("<Q", data, opt+24)[0]
+          sections = [struct.unpack_from("<IIII", data, opt+opt_size+40*i+8) for i in range(count)]
+          def read(va, size):
+              rva = va-base
+              for _, start, length, raw in sections:
+                  if start <= rva and rva+size <= start+length:
+                      off = raw+rva-start
+                      return data[off:off+size]
+              return None
+          symbols = collections.defaultdict(list)
+          for line in Path("symbols.txt").read_text(errors="replace").splitlines():
+              fields = line.split()
+              if len(fields)==3 and fields[1] in ("T","t"):
+                  symbols[fields[2]].append(int(fields[0],16))
+          label = re.compile(r"^([0-9a-fA-F]+) <([^>]+)>:$")
+          instruction = re.compile(r"^\s*([0-9a-fA-F]+):\s+((?:[0-9a-fA-F]{2}\s+)+)")
+          relocation = re.compile(r"^\s*([0-9a-fA-F]+):\s+(IMAGE_REL_AMD64_[A-Z0-9_]+)\s")
+          def functions(path):
+              current = None
+              for line in path.read_text(errors="replace").splitlines():
+                  if line.startswith("Disassembly of section") or "file format " in line:
+                      if current is not None:
+                          yield current
+                      current = None
+                      continue
+                  m = label.match(line)
+                  if m:
+                      if current is not None:
+                          yield current
+                      current = [m[2],int(m[1],16),{},set(),False]
+                      continue
+                  if current is None:
+                      continue
+                  m = relocation.match(line)
+                  if m:
+                      typ = m[2]
+                      width = 8 if typ=="IMAGE_REL_AMD64_ADDR64" else 4 if typ.startswith("IMAGE_REL_AMD64_REL32") or typ in ("IMAGE_REL_AMD64_ADDR32","IMAGE_REL_AMD64_ADDR32NB","IMAGE_REL_AMD64_SECREL") else 2 if typ=="IMAGE_REL_AMD64_SECTION" else 0
+                      if not width:
+                          current[4] = True
+                      start = int(m[1],16)
+                      current[3].update(range(start,start+width))
+                      continue
+                  m = instruction.match(line)
+                  if m:
+                      off = int(m[1],16)
+                      for index,value in enumerate(bytes.fromhex(m[2])):
+                          current[2][off+index] = value
+              if current is not None:
+                  yield current
+
+          report = {}
+          prefixes = {"libgcrypt": ("gcry_","_gcry_"), "libgpg-error": ("gpg_","gpgrt_","_gpg_","_gpgrt_"), "libgnurx": ("reg","re_")}
+          for component, starts in prefixes.items():
+              records = []
+              for name,start,code,mask,unknown in functions(Path(component+".disasm")):
+                  if unknown or not name.startswith(starts) or len(symbols.get(name,[]))!=1 or len(code)<64:
+                      continue
+                  # Exclude padding at the end and compare a bounded prefix.
+                  length = min(160,max(code)-start+1)
+                  actual = read(symbols[name][0],length)
+                  if actual is None:
+                      continue
+                  matches = 0
+                  examined = 0
+                  first_mismatch = None
+                  for index in range(length):
+                      off = start+index
+                      if off not in code or off in mask:
+                          continue
+                      examined += 1
+                      if code[off]!=actual[index]:
+                          first_mismatch = index
+                          break
+                      matches += 1
+                  records.append({"symbol":name,"compared_prefix_bytes":matches,
+                                  "first_mismatch":first_mismatch,"examined":examined})
+              matched = [r for r in records if r["compared_prefix_bytes"]>=64]
+              report[component] = {"source_rpm":Path(component+".source.txt").read_text().strip(),
+                                   "matched_functions":len(matched),"matched_bytes":sum(r["compared_prefix_bytes"] for r in matched),
+                                   "matches":matched,"compared_functions":len(records)}
+              print(component, "matched functions", len(matched), "bytes",report[component]["matched_bytes"], "compared",len(records))
+          Path("correspondence.json").write_text(json.dumps(report,indent=2)+"\n")
+          # This is evidence collection: absence of matches stays explicitly unknown.
+          PY
+      - uses: actions/upload-artifact@main
+        if: always()
+        with:
+          name: setup-lgpl-correspondence-evidence
+          path: |
+            ${{ runner.temp }}/lgpl-review/correspondence.json
+            ${{ runner.temp }}/lgpl-review/*.signature.txt
+            ${{ runner.temp }}/lgpl-review/*.source.txt
+            ${{ runner.temp }}/lgpl-review/setup-signature.txt
+          if-no-files-found: warn
+          retention-days: 7
