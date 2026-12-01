@@ -65,7 +65,7 @@ jobs:
           grep -E 'mingw|static|upx|gcrypt|solv|zstd|bzip|lzma|zlib' README configure.ac Makefile.am | head -100 || true
           head -100 unique-build-paths.txt
           echo 'Setup build provenance evidence collected; static source correspondence still requires review'
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@main
         with:
           name: setup-2.941-license-evidence
           path: |

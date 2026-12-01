@@ -29,11 +29,11 @@ jobs:
     env:
       CYGWIN_PACKAGES: bison,cygwin-devel,curl,diffutils,flex,gcc-core,git,libcrypt-devel,libiconv-devel,libintl-devel,libpopt-devel,libreadline-devel,libtasn1-devel,libtirpc-devel,make,perl,pkg-config,python3,python39,rpcsvc-proto,zlib-devel,zstd
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
           ref: ${{ inputs.source_ref || github.sha }}
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@main
         with:
           python-version: '3.14'
       - name: Download fixed Cygwin overlay archives
@@ -75,7 +75,7 @@ jobs:
             "https://github.com/mstorsjo/llvm-mingw/releases/download/20261104/$archive"
           printf '%s  %s\n' 6f9c316699759f088de26f5ca0e1df35c1d4e8ee3600f31229821c5717fd0d2b "$archive" | sha256sum --check
       - name: Transfer verified build inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: cygwin-build-inputs
           path: ${{ runner.temp }}/cygwin-inputs/

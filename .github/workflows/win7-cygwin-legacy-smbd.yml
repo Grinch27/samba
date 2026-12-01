@@ -68,15 +68,15 @@ jobs:
         shell: pwsh
         run: git config --global core.autocrlf input
       - name: Check out research scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Set up native packaging Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@main
         with:
           python-version: '3.14'
       - name: Retrieve prepared Cygwin build inputs
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: cygwin-build-inputs
           path: ${{ runner.temp }}
@@ -180,7 +180,7 @@ jobs:
           exit $LASTEXITCODE
       - name: Retain compiled research inputs
         if: ${{ !cancelled() && steps.compiled.outcome == 'success' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: samba-win7-compiled-inputs
           path: |
@@ -213,7 +213,7 @@ jobs:
           exit 0
       - name: Save build evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: smbd-cygwin-3.4.10-x64-research
           path: |

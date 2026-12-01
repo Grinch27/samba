@@ -79,7 +79,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Read authorized draft asset without modifying release
@@ -87,7 +87,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 research/cygwin-legacy/restore-draft.py offline "$RUNNER_TEMP/restored"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@main
         with:
           name: restored-offline-candidate
           path: ${{ runner.temp }}/restored/
@@ -101,10 +101,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@main
         with:
           python-version: '3.13'
       - name: Prepare host-only SMB protocol client
@@ -114,13 +114,13 @@ jobs:
           exit $LASTEXITCODE
       - name: Retrieve draft-restored offline repository
         if: ${{ needs.select.outputs.draft == 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        uses: actions/download-artifact@main
         with:
           name: restored-offline-candidate
           path: ${{ runner.temp }}/offline-candidate
       - name: Download validated candidate
         if: ${{ needs.select.outputs.draft != 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: samba-offline-repository-candidate
           path: ${{ runner.temp }}/offline-candidate
@@ -146,7 +146,7 @@ jobs:
           & research/cygwin-legacy/smb-protocol-probe.ps1 -Root (Join-Path $env:RUNNER_TEMP 'SambaProtocol') -Report (Join-Path $env:RUNNER_TEMP 'smb-protocol.txt') -Python $python
       - name: Save non-secret protocol diagnostics
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: samba-minimal-protocol-evidence
           path: |

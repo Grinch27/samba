@@ -91,7 +91,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Read authorized draft asset without modifying release
@@ -99,7 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 research/cygwin-legacy/restore-draft.py compiled "$RUNNER_TEMP/restored"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@main
         with:
           name: restored-compiled-inputs
           path: ${{ runner.temp }}/restored/
@@ -123,18 +123,18 @@ jobs:
     runs-on: ${{ needs.runner-image.outputs.RUNNER_IMAGE }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Retrieve draft-restored compiled inputs
         if: ${{ needs.select.outputs.draft == 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        uses: actions/download-artifact@main
         with:
           name: restored-compiled-inputs
           path: ${{ runner.temp }}/compiled-samba
       - name: Retrieve compiled provenance
         if: ${{ needs.select.outputs.draft != 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: samba-win7-compiled-inputs
           path: ${{ runner.temp }}/compiled-samba
@@ -142,7 +142,7 @@ jobs:
           run-id: ${{ needs.select.outputs.run_id }}
       - name: Retrieve original fixed inputs
         if: ${{ needs.select.outputs.refresh == 'false' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: cygwin-build-inputs
           path: ${{ runner.temp }}
@@ -150,7 +150,7 @@ jobs:
           run-id: ${{ needs.select.outputs.run_id }}
       - name: Retrieve refreshed fixed inputs
         if: ${{ needs.select.outputs.refresh == 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: cygwin-build-inputs
           path: ${{ runner.temp }}
@@ -185,7 +185,7 @@ jobs:
             --compiled "$RUNNER_TEMP/compiled-samba" --project "$GITHUB_WORKSPACE" \
             --setup "$RUNNER_TEMP/setup-x86_64.exe" --output "$RUNNER_TEMP/offline-candidate"
       - name: Transfer offline research repository
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: samba-offline-repository-candidate
           path: ${{ runner.temp }}/offline-candidate/
@@ -194,7 +194,7 @@ jobs:
           retention-days: 1
       - name: Save closure candidate
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: samba-runtime-closure-candidate
           path: |
@@ -208,11 +208,11 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Retrieve minimal offline repository
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: samba-offline-repository-candidate
           path: ${{ runner.temp }}/offline-candidate
@@ -244,7 +244,7 @@ jobs:
           exit $LASTEXITCODE
       - name: Save minimal install diagnostics
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: samba-minimal-install-evidence
           path: |
@@ -262,21 +262,21 @@ jobs:
       - name: Preserve LF line endings
         shell: pwsh
         run: git config --global core.autocrlf input
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@main
         with:
           python-version: '3.14'
       - name: Retrieve draft-restored compiled inputs
         if: ${{ needs.select.outputs.draft == 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        uses: actions/download-artifact@main
         with:
           name: restored-compiled-inputs
           path: ${{ runner.temp }}/compiled-samba
       - name: Retrieve compiled Samba
         if: ${{ needs.select.outputs.draft != 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: samba-win7-compiled-inputs
           path: ${{ runner.temp }}/compiled-samba
@@ -284,7 +284,7 @@ jobs:
           run-id: ${{ needs.select.outputs.run_id }}
       - name: Retrieve same-build Cygwin inputs
         if: ${{ needs.select.outputs.refresh == 'false' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: cygwin-build-inputs
           path: ${{ runner.temp }}
@@ -292,7 +292,7 @@ jobs:
           run-id: ${{ needs.select.outputs.run_id }}
       - name: Retrieve refreshed fixed Cygwin inputs
         if: ${{ needs.select.outputs.refresh == 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@main
         with:
           name: cygwin-build-inputs
           path: ${{ runner.temp }}
@@ -359,7 +359,7 @@ jobs:
           & research/cygwin-legacy/system-identity-probe.ps1 -Root (Join-Path $env:RUNNER_TEMP 'Samba') -Report (Join-Path $env:RUNNER_TEMP 'system-identity-probe.txt')
       - name: Save managed deployment evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: samba-managed-deployment-evidence
           path: |

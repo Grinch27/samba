@@ -51,12 +51,12 @@ jobs:
         shell: pwsh
         run: git config --global core.autocrlf input
       - name: Check out research scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Install Cygwin build dependencies
         id: cygwin
-        uses: cygwin/cygwin-install-action@5a1b0cd107181fa6bb6bf3f90d500f4fb3132f18 # v7.0.0
+        uses: cygwin/cygwin-install-action@master
         with:
           add-to-path: 'false'
           packages: |
@@ -104,7 +104,7 @@ jobs:
           }
       - name: Save the build diagnostics
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: smbd-cygwin-x64-research
           path: |

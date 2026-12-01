@@ -17,7 +17,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Recover fixed native repository
@@ -36,7 +36,7 @@ jobs:
           cd "$RUNNER_TEMP/zip-candidate"
           sha256sum samba-4.25.1-win7-x64-candidate.zip > SHA256SUMS
           unzip -tq samba-4.25.1-win7-x64-candidate.zip >/dev/null
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@main
         with:
           name: samba-win7-install-zip-candidate
           path: ${{ runner.temp }}/zip-candidate/
@@ -48,13 +48,13 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      - uses: actions/setup-python@main
         with:
           python-version: '3.13'
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+      - uses: actions/download-artifact@main
         with:
           name: samba-win7-install-zip-candidate
           path: ${{ runner.temp }}/zip-candidate
@@ -244,7 +244,7 @@ jobs:
           }
       - name: Retain non-secret diagnostics
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@main
         with:
           name: samba-formal-manager-evidence
           path: |

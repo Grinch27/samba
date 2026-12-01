@@ -17,14 +17,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Recover verified offline repository
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 research/cygwin-legacy/restore-draft.py offline "$RUNNER_TEMP/offline"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@main
         with:
           name: offline-source-input
           path: |
@@ -36,10 +36,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@main
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+      - uses: actions/download-artifact@main
         with:
           name: offline-source-input
           path: ${{ runner.temp }}/offline
@@ -90,7 +90,7 @@ jobs:
           python3 research/cygwin-legacy/collect-release-sources.py \
             --lock "$RUNNER_TEMP/offline/runtime-lock.json" --historical "$work/historical.xz" \
             --modern "$work/modern.xz" --materials "$work" --output "$RUNNER_TEMP/source-candidate"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@main
         with:
           name: samba-corresponding-source-candidate
           path: ${{ runner.temp }}/source-candidate/

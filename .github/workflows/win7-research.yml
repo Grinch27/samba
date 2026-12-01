@@ -39,11 +39,11 @@ jobs:
         target: [x86_64, i686]
     steps:
       - name: Check out research scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@main
         with:
           persist-credentials: false
       - name: Check out Samba 4.25.1
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@main
         with:
           repository: samba-team/samba
           ref: 02e8e3f93f4af787bcb3389cbff9e22e74567eb2
@@ -70,7 +70,7 @@ jobs:
             "$RUNNER_TEMP/samba-win7-probe"
           cat "$RUNNER_TEMP/samba-win7-probe/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload research results
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@main
         with:
           name: win7-research-${{ matrix.target }}
           path: |
