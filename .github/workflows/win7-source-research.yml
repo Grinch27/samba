@@ -1,0 +1,99 @@
+# 待确认：Setup 2.941 签名、源代码及全部 83 包的源码对应关系。
+# 风险：只读恢复 Draft；禁止公开发布或覆盖资产。
+# 验证：版本固定、官方签名与归档摘要、精确源码映射。
+name: Samba Win7 corresponding source research
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-source-research.yml
+      - research/cygwin-legacy/collect-release-sources.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Recover verified offline repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 research/cygwin-legacy/restore-draft.py offline "$RUNNER_TEMP/offline"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: offline-source-input
+          path: |
+            ${{ runner.temp }}/offline/runtime-lock.json
+            ${{ runner.temp }}/offline/setup-x86_64.exe
+          retention-days: 1
+  sources:
+    needs: restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: offline-source-input
+          path: ${{ runner.temp }}/offline
+      - name: Verify frozen Setup and package indexes
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/source-materials"
+          mkdir -p "$work"
+          export GNUPGHOME="$RUNNER_TEMP/source-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          curl -fsSL --retry 2 --max-time 60 https://cygwin.com/key/pubring.asc -o "$work/pubring.asc"
+          gpg --batch --import "$work/pubring.asc"
+          curl -fsSL --retry 2 --max-time 60 https://cygwin.com/setup/setup-2.941.x86_64.exe.sig -o "$work/setup-x86_64.exe.sig"
+          gpg --batch --status-fd 1 --verify "$work/setup-x86_64.exe.sig" "$RUNNER_TEMP/offline/setup-x86_64.exe" > "$work/setup-signature.txt"
+          grep -E '^\[GNUPG:\] VALIDSIG .*56405CF6FCC81574682A5D561A698DE9E2E56300( |$)' "$work/setup-signature.txt"
+          expected=$(jq -er '.setup_sha256' "$RUNNER_TEMP/offline/runtime-lock.json")
+          printf '%s  %s\n' "$expected" "$RUNNER_TEMP/offline/setup-x86_64.exe" | sha256sum -c -
+          printf '%s  setup-x86_64.exe\n' "$expected" > "$work/setup-sha256.txt"
+          curl -fsSL --retry 2 --max-time 90 http://ctm.crouchingtigerhiddenfruitbat.org/pub/cygwin/circa/64bit/2024/01/30/231215/x86_64/setup.xz -o "$work/historical.xz"
+          mirror=https://mirrors.kernel.org/sourceware/cygwin
+          curl -fsSL --retry 2 --max-time 60 "$mirror/x86_64/setup.xz" -o "$work/modern.xz"
+          curl -fsSL --retry 2 --max-time 60 "$mirror/x86_64/setup.xz.sig" -o "$work/modern.xz.sig"
+          gpg --batch --status-fd 1 --verify "$work/modern.xz.sig" "$work/modern.xz" > "$work/modern-signature.txt"
+          grep -E '^\[GNUPG:\] VALIDSIG .*56405CF6FCC81574682A5D561A698DE9E2E56300( |$)' "$work/modern-signature.txt"
+          echo 'Setup 2.941 signature and exact archived binary PASS'
+      - name: Retrieve exact upstream and build recipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/source-materials"
+          git init -q "$RUNNER_TEMP/samba-source"
+          git -C "$RUNNER_TEMP/samba-source" fetch --depth=1 https://github.com/samba-team/samba.git refs/tags/samba-4.25.1
+          commit=$(git -C "$RUNNER_TEMP/samba-source" rev-parse 'FETCH_HEAD^{commit}')
+          test "$commit" = 02e8e3f93f4af787bcb3389cbff9e22e74567eb2
+          git -C "$RUNNER_TEMP/samba-source" archive --format=tar.gz -o "$work/samba-upstream.tar.gz" "$commit"
+          git fetch --depth=1 origin c6d2bdec8af0c5c6cad2bb210741bc51babd3416
+          git archive --format=tar.gz -o "$work/build-project.tar.gz" c6d2bdec8af0c5c6cad2bb210741bc51babd3416
+          git init -q "$RUNNER_TEMP/setup-source"
+          git -C "$RUNNER_TEMP/setup-source" fetch --depth=1 https://sourceware.org/git/cygwin-apps/setup.git refs/tags/release_2.941
+          git -C "$RUNNER_TEMP/setup-source" archive --format=tar.gz -o "$work/setup-source.tar.gz" 'FETCH_HEAD^{commit}'
+          git -C "$RUNNER_TEMP/setup-source" rev-parse 'FETCH_HEAD^{commit}' > "$work/setup-source-commit.txt"
+      - name: Collect exact corresponding runtime sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/source-materials"
+          python3 research/cygwin-legacy/collect-release-sources.py \
+            --lock "$RUNNER_TEMP/offline/runtime-lock.json" --historical "$work/historical.xz" \
+            --modern "$work/modern.xz" --materials "$work" --output "$RUNNER_TEMP/source-candidate"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: samba-corresponding-source-candidate
+          path: ${{ runner.temp }}/source-candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
