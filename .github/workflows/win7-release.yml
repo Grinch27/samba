@@ -278,6 +278,18 @@ jobs:
             exit 0
           fi
           [[ "$RELEASE_OPERATION" == publish && "$RELEASE_APPROVAL" == DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1 ]]
+          # Reuse the latest Draft response; only the final publication check excludes research assets.
+          function check_verified_formal_ids() {
+            local strict="${1:-false}"
+            jq -e --argjson strict "$strict" --slurpfile formal expected-formal.json --slurpfile verified verified-formal.jsonl '
+              ($formal[0] | map(.name) | sort) as $names |
+              ($verified | map(.name) | sort) == $names and
+              ([.assets[] | select($strict or (.name as $name | $names | index($name) != null)) | {name,id}] | sort_by(.name)) == ($verified | sort_by(.name))
+            ' release.json >/dev/null || {
+              echo "BLOCKED: Draft assets differ from the exact verified formal set" >&2
+              exit 1
+            }
+          }
           # This operation requires the explicit manual approval input above.
           # Recheck the tag before the first possible research asset deletion.
           require_absent_release_tag
@@ -289,6 +301,7 @@ jobs:
             '816424924:research-samba-corresponding-source-run-46598604089.zip'; do
             IFS=: read -r id name <<< "$entry"
             check_assets
+            check_verified_formal_ids
             count=$(jq --argjson id "$id" '[.assets[] | select(.id == $id)] | length' release.json)
             if [[ "$count" == 1 ]]; then
               jq -e --argjson id "$id" --arg name "$name" 'any(.assets[]; .id == $id and .name == $name)' release.json >/dev/null
@@ -297,12 +310,7 @@ jobs:
           done
           # Use the same latest Draft response for full identity and verified-ID checks.
           check_assets true
-          jq -e --slurpfile verified verified-formal.jsonl '
-            ([.assets[] | {name,id}] | sort_by(.name)) == ($verified | sort_by(.name))
-          ' release.json >/dev/null || {
-            echo "BLOCKED: Draft assets differ from the exact verified formal set" >&2
-            exit 1
-          }
+          check_verified_formal_ids true
           notes='Experimental Windows 7 SP1 x64 pre-release. Native management and whitelist tested on Windows Server 2022 hosted Runner; TCP 445 tested in a Windows process-isolated container. Actual Win7 hardware and LAN access not tested. Default loopback, explicit password and manual SCM service. Native SMB/firewall are not modified by the installer. See bundled management instructions, release evidence, source archive and checksums. Case-sensitive share behavior is a known compatibility constraint.'
           jq -n --arg sha "$target" --arg notes "$notes" '{tag_name:"4.25.1",name:"4.25.1",target_commitish:$sha,body:$notes,draft:false,prerelease:true,make_latest:"false"}' > publish.json
           # Check again immediately before publication; never reuse an existing tag.
