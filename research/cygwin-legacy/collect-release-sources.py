@@ -11,8 +11,11 @@ import hashlib
 import importlib.util
 import json
 import lzma
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
+import time
+from urllib.error import URLError
+from urllib.request import urlopen
 import zipfile
 
 
@@ -22,6 +25,34 @@ def load_helpers():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def download_source(record, directory):
+    base, relative, size, expected = record
+    path = PurePosixPath(relative)
+    allowed = path.parts and (path.parts[0] in {"x86_64", "noarch"}
+                              or (base.startswith("https://mirrors.kernel.org/")
+                                  and path.parts[:2] == ("src", "release")))
+    if path.is_absolute() or ".." in path.parts or not allowed:
+        raise ValueError("Invalid signed source path: " + relative)
+    target = directory / path.name
+    temporary = target.with_suffix(target.suffix + ".partial")
+    for attempt in range(3):
+        try:
+            with urlopen(base + relative, timeout=120) as response, temporary.open("wb") as out:
+                shutil.copyfileobj(response, out)
+            with temporary.open("rb") as source:
+                actual = hashlib.file_digest(source, "sha512").hexdigest()
+            if temporary.stat().st_size != size or actual != expected:
+                raise ValueError("Source checksum mismatch: " + relative)
+            temporary.replace(target)
+            print("Verified source: " + path.name, flush=True)
+            return
+        except (URLError, TimeoutError, OSError) as error:
+            temporary.unlink(missing_ok=True)
+            if attempt == 2:
+                raise RuntimeError("Source download failed: " + relative) from error
+            time.sleep(2 ** attempt)
 
 
 def main():
@@ -72,7 +103,7 @@ def main():
         raise ValueError("Incomplete source correspondence")
     print(f"Exact source metadata: {len(mapping)} packages, {len(unique)} unique archives", flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(lambda item: helpers.download_source(item, sources), unique.values()))
+        list(pool.map(lambda item: download_source(item, sources), unique.values()))
     for name in ("samba-upstream.tar.gz", "build-project.tar.gz", "setup-source.tar.gz",
                  "setup-signature.txt", "setup-x86_64.exe.sig", "setup-sha256.txt"):
         if not (args.materials / name).is_file():
