@@ -70,7 +70,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot protect passdb directory' }
     $shell = @'
 set -eEuo pipefail
-trap 'printf "Mapping failed at line %s\\n" "$LINENO" >&2' ERR
+trap 'printf "Mapping failed at line %s\n" "$LINENO" >&2' ERR
 export PATH=/usr/bin:/bin
 # Native wrapper verifies SYSTEM before invoking this script.
 system=$(getent passwd 18)
@@ -95,7 +95,7 @@ printf 'passwd: files db\ngroup: files db\n' > /etc/nsswitch.conf
     Remove-Variable password
     $second = @'
 set -eEuo pipefail
-trap 'printf "Protocol initialization failed at line %s (uid=%s gid=%s)\\n" "$LINENO" "$(id -u)" "$(id -g)" >&2' ERR
+trap 'printf "Protocol initialization failed at line %s (uid=%s gid=%s)\n" "$LINENO" "$(id -u)" "$(id -g)" >&2' ERR
 export PATH=/usr/bin:/bin
 [[ $(id -u) == 0 && $(id -g) == 0 ]]
 [[ $(getent passwd 0) == *S-1-5-18* ]]
@@ -141,10 +141,26 @@ printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
 # The listener addresses and hosts allow/deny remain exactly loopback-only.
 # IPv6 uses a full mask because this Samba parser treats >2 characters as an address.
 # Allow smbd to create its own session: killkids() signals its process group on exit.
-exec smbd --daemon --foreground --debug-stdout -d '3 vfs:5 acls:5 auth:1 passdb:1' -s /etc/samba/smb.conf -p 1445 \
+# cygrunsrv launches the service script as a process-group leader.
+# Keep the wrapper alive; its child can create an independent smbd session.
+smbd --daemon --foreground --debug-stdout -d '3 vfs:5 acls:5 auth:1 passdb:1' -s /etc/samba/smb.conf -p 1445 \
     --option='interfaces=127.0.0.1/30 ::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffc' \
     --option='case sensitive=yes' \
-    >> "$work/smbd.log" 2>&1
+    </dev/null >> "$work/smbd.log" 2>&1 &
+pid=$!
+stop_server() {
+    trap '' TERM INT
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" || {
+        rc=$?
+        [[ "$rc" == 143 ]] || exit "$rc"
+    }
+    printf 'SCM wrapper stopped smbd\n'
+    exit 0
+}
+trap stop_server TERM INT
+# A spontaneous smbd failure is not a successful service stop.
+wait "$pid"
 '@
     $client = @'
 import sys
@@ -258,20 +274,20 @@ export PATH=/usr/bin:/bin
 system_dir=$(cygpath -u -S)
 "$system_dir/whoami.exe" /user /fo csv /nh | grep -F '"S-1-5-18"' >/dev/null
 work=$(dirname "$0")
-trap 'printf "SCM launcher failed at line %s (uid=%s gid=%s)\\n" "$LINENO" "$(id -u)" "$(id -g)" >&2' ERR
+trap 'printf "SCM launcher failed at line %s (uid=%s gid=%s)\n" "$LINENO" "$(id -u)" "$(id -g)" >&2' ERR
 if [ ! -f "$work/mapping-ready" ]; then
     [[ $(id -u) == 18 ]]
     /bin/bash --noprofile --norc "$work/map.sh"
     test -s /etc/passwd
     test -s /etc/group
-    printf 'SCM mapping preparation PASS\\n'
+    printf 'SCM mapping preparation PASS\n'
     touch "$work/mapping-ready"
     # End this Cygwin process tree before consuming the new SID mapping.
     trap 'exit 0' TERM INT
     for attempt in $(seq 1 60); do sleep 1; done
     exit 1
 fi
-printf 'Fresh SCM process uid=%s gid=%s\\n' "$(id -u)" "$(id -g)"
+printf 'Fresh SCM process uid=%s gid=%s\n' "$(id -u)" "$(id -g)"
 [[ $(id -u) == 0 && $(id -g) == 0 ]]
 exec /bin/bash --noprofile --norc "$work/probe.sh"
 '@
@@ -313,8 +329,10 @@ exec /bin/bash --noprofile --norc "$work/probe.sh"
         }
         $service = Get-Service -Name $task
         $service.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(20))
-        if (Get-NetTCPConnection -LocalPort 1445 -State Listen -ErrorAction SilentlyContinue) {
-            throw 'Listener remained after SCM stop'
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (Get-NetTCPConnection -LocalPort 1445 -State Listen -ErrorAction SilentlyContinue) {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'Listener remained after SCM stop' }
+            Start-Sleep -Seconds 1
         }
         Write-Host 'SCM stop and listener removal PASS'
     }
