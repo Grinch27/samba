@@ -1,0 +1,83 @@
+# Preserve the fixed review-only artifact, not an approved corresponding-source release.
+# Unresolved: Setup 2.941 build-input correspondence and final licence approval.
+# Manual dispatch requires separate authorization; never replace, delete or publish assets.
+# Retries verify an existing exact asset even after the temporary artifact expires.
+# Future release preparation must handle this additional research asset separately.
+name: Preserve latest Setup source review in draft
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: samba-release-4.25.1
+  cancel-in-progress: false
+jobs:
+  preserve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Preserve exact source review artifact without changing existing assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          [[ "$repo" == Grinch27/samba ]]
+          run=46623410185
+          artifact=15473133113
+          release=464396287
+          source_sha=86e789965b61354f53f7fec7914b650e499f0b6c
+          expected=5a9297fd704cc9d6afea399462ce20137398cb8cab56a518319c061a4225397f
+          size=454614317
+          file=research-samba-required-source-upstream-review-run-46623410185.zip
+          cd "$RUNNER_TEMP"
+          repo_id=$(gh api "repos/$repo" --jq .id)
+          gh api "repos/$repo/actions/runs/$run" |
+            jq -e --arg sha "$source_sha" --argjson repo "$repo_id" '.head_sha == $sha and .head_branch == "main" and .head_repository.id == $repo and .repository.id == $repo and .conclusion == "success" and .path == ".github/workflows/win7-setup-copr-source.yml"' >/dev/null
+          gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" |
+            jq -e 'any(.jobs[]; .name == "sources" and .conclusion == "success")' >/dev/null
+          function draft() {
+            gh api "repos/$repo/releases/$release" > release.json
+            jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
+          }
+          function verify_bytes() {
+            [[ "$(stat -c %s "$1")" == "$size" ]]
+            printf '%s  %s\n' "$expected" "$1" | sha256sum -c -
+          }
+          draft
+          count=$(jq --arg name "$file" '[.assets[] | select(.name == $name)] | length' release.json)
+          if [[ "$count" == 0 ]]; then
+            gh api "repos/$repo/actions/artifacts/$artifact" |
+              jq -e --arg digest "sha256:$expected" --arg sha "$source_sha" --argjson id "$artifact" --argjson size "$size" --argjson repo "$repo_id" --argjson run "$run" '.id == $id and .name == "samba-required-source-upstream-review" and .size_in_bytes == $size and .expired == false and .digest == $digest and .workflow_run.id == $run and .workflow_run.repository_id == $repo and .workflow_run.head_repository_id == $repo and .workflow_run.head_branch == "main" and .workflow_run.head_sha == $sha' >/dev/null
+            gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$file"
+            verify_bytes "$file"
+            # Keep the outer ZIP byte-for-byte; do not extract/repack for upload.
+            draft
+            count=$(jq --arg name "$file" '[.assets[] | select(.name == $name)] | length' release.json)
+            if [[ "$count" == 0 ]]; then
+              # Never retry a failed POST blindly; a subsequent dispatch checks the Draft first.
+              curl --fail-with-body --silent --show-error --request POST \
+                --header "Authorization: Bearer $GH_TOKEN" \
+                --header 'Content-Type: application/octet-stream' \
+                --data-binary "@$file" \
+                "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json
+              jq -e --arg name "$file" '.name == $name and .state == "uploaded"' uploaded.json >/dev/null
+            elif [[ "$count" != 1 ]]; then
+              echo 'BLOCKED: multiple matching assets; no replacement or deletion' >&2
+              exit 1
+            fi
+          elif [[ "$count" != 1 ]]; then
+            echo 'BLOCKED: multiple matching assets; no replacement or deletion' >&2
+            exit 1
+          fi
+          draft
+          # A same-name asset must be identical; any mismatch or incomplete upload stops.
+          asset=$(jq -er --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '.assets[] | select(.name == $name and .digest == $digest and .size == $size and .state == "uploaded") | .id' release.json)
+          gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > source-review.verify.zip
+          verify_bytes source-review.verify.zip
+          draft
+          jq -e --argjson id "$asset" --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '([.assets[] | select(.name == $name)] | length) == 1 and any(.assets[]; .id == $id and .name == $name and .digest == $digest and .size == $size and .state == "uploaded")' release.json >/dev/null
+          echo "Source review draft preservation PASS: asset $asset; review only, no licence approval or publication"
