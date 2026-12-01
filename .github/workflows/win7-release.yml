@@ -6,6 +6,11 @@ name: Publish accepted Samba 4.25.1 pre-release
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: 'Prepare formal attachments in Draft, or publish after explicit approval'
+        type: choice
+        options: [prepare-draft, publish]
+        default: prepare-draft
       approval:
         description: 'Explicit authorization to remove the five listed research assets and publish 4.25.1'
         type: string
@@ -19,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: github.ref == 'refs/heads/main' && inputs.approval == 'DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1'
+    if: github.ref == 'refs/heads/main' && (inputs.operation == 'prepare-draft' || (inputs.operation == 'publish' && inputs.approval == 'DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -29,10 +34,12 @@ jobs:
       - uses: actions/checkout@main
         with:
           persist-credentials: false
-      - name: Verify reviewed evidence and publish exact accepted bytes
+      - name: Prepare verified formal assets; publish only with explicit approval
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_OPERATION: ${{ inputs.operation }}
+          RELEASE_APPROVAL: ${{ inputs.approval }}
         run: |
           set -euo pipefail
           repo="$GITHUB_REPOSITORY"
@@ -162,6 +169,11 @@ jobs:
               (.id==816424924 and .name=="research-samba-corresponding-source-run-46598604089.zip" and .digest=="sha256:ab565b88fd198f9ff40aed63951d2bc9912e3126b3e3fd7f9048c350eea3a810")
             )
           ' release.json >/dev/null
+          if [[ "$RELEASE_OPERATION" == prepare-draft ]]; then
+            echo 'Formal attachments verified in existing Draft; no research deletion or public release performed'
+            exit 0
+          fi
+          [[ "$RELEASE_OPERATION" == publish && "$RELEASE_APPROVAL" == DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1 ]]
           # This operation requires the explicit manual approval input above.
           for entry in \
             '816219839:research-provenance.json' \
