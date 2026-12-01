@@ -133,7 +133,7 @@ jobs:
           }
           require_absent_release_tag
           function draft() {
-            gh api "repos/$repo/releases/$release" > release.json
+            gh api "repos/$repo/releases/$release" > release.json || { echo "BLOCKED: could not read current Draft" >&2; exit 1; }
             jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
           }
           # Final source workflow must supply complete runtime AND Setup static sources.
@@ -219,18 +219,24 @@ jobs:
           for file in "${final[@]}"; do
             check_assets
             count=$(jq --arg name "$file" '[.assets[]|select(.name == $name)]|length' release.json)
+            upload_rc=0
             if [[ "$count" == 0 ]]; then
               [[ "$RELEASE_OPERATION" == prepare-draft ]] || { echo "BLOCKED: formal Draft set is incomplete" >&2; exit 1; }
-              curl --fail-with-body --silent --show-error --request POST \
+              curl -q --retry 0 --fail-with-body --silent --show-error --request POST \
                 --header "Authorization: Bearer $GH_TOKEN" \
                 --header 'Content-Type: application/octet-stream' \
                 --data-binary "@$file" \
-                "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json
+                "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json || upload_rc=$?
+              echo "Upload POST exit status for $file: $upload_rc; checking Draft without retry"
             elif [[ "$count" != 1 ]]; then exit 1; fi
-            draft
+            check_assets
             hash=$(sha256sum "$file" | cut -d' ' -f1)
             size=$(stat -c %s "$file")
-            asset=$(jq -er --arg name "$file" --arg hash "sha256:$hash" --argjson size "$size" '.assets[] | select(.name == $name and .digest == $hash and .size == $size and .state == "uploaded") | .id' release.json)
+            asset=$(jq -er --arg name "$file" --arg hash "sha256:$hash" --argjson size "$size" '
+              [.assets[] | select(.name == $name)] | select(length == 1) | .[0] |
+              select(.digest == $hash and .size == $size and .state == "uploaded" and
+                (.id | type == "number") and .id > 0 and (.id | floor) == .id) | .id
+            ' release.json) || { echo "BLOCKED: missing or conflicting Draft attachment: $file" >&2; exit 1; }
             # A new upload or any identity mismatch requires a fresh Release download.
             # Artifact bytes alone never qualify as verified Release asset evidence.
             if [[ "$count" == 1 ]] && jq -e -n --slurpfile prior verified-zip-assets.jsonl --arg name "$file" --argjson id "$asset" --arg digest "sha256:$hash" --argjson size "$size" 'any($prior[]; . == {name:$name,id:$id,digest:$digest,size:$size,state:"uploaded"})' >/dev/null; then
@@ -241,6 +247,9 @@ jobs:
               rm -- "$file.verify"
             fi
             jq -n --arg name "$file" --argjson id "$asset" '{name:$name,id:$id}' >> verified-formal.jsonl
+            if [[ "$upload_rc" != 0 ]]; then
+              echo "Upload recovered by verified Draft asset $asset (POST exit $upload_rc): $file"
+            fi
           done
           check_assets true
           echo 'Final asset upload and download verification PASS'
