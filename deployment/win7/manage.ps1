@@ -84,14 +84,20 @@ function New-Account([string]$Name,[bool]$Disabled) {
     $computer = [ADSI]("WinNT://" + $env:COMPUTERNAME + ",computer")
     $user = $computer.Create('user',$Name)
     $secret = 'aA1!' + [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
-    $user.SetPassword($secret)
-    $user.SetInfo()
+    [void]$user.SetPassword($secret)
+    [void]$user.SetInfo()
+    $secret = $null
     $user = [ADSI]("WinNT://" + $env:COMPUTERNAME + "/" + $Name + ",user")
     $user.AccountDisabled = $Disabled
-    $user.SetInfo()
-    $native = Find-Account $Name
-    if (-not $native -or [bool]$native.Disabled -ne $Disabled) { throw "Unexpected account state: $Name" }
-    return $native.SID
+    [void]$user.SetInfo()
+    $native = @(Find-Account $Name)
+    if ($native.Count -ne 1 -or [bool]$native[0].Disabled -ne $Disabled) { throw "Unexpected account state: $Name" }
+    $sid = [string]$native[0].SID
+    if ($sid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { throw "Unexpected SID format for $Name" }
+    $resolved = (New-Object Security.Principal.NTAccount($env:COMPUTERNAME,$Name)).Translate([Security.Principal.SecurityIdentifier]).Value
+    if ($resolved -ne $sid) { throw "SID resolution mismatch for $Name" }
+    Write-Host "Dedicated local account identity verified: $Name"
+    return $sid
 }
 function Assert-Service {
     $native = Get-WmiObject Win32_Service -Filter "Name='$serviceName'"
@@ -230,8 +236,11 @@ switch ($Action) {
         $share = Join-Path $Root 'smb'
         if ((Get-Item -LiteralPath $share -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse-point share refused' }
         if (@(Get-ChildItem -LiteralPath $share -Force).Count -ne 0) { throw 'Refusing ACL/owner changes on existing data' }
-        $shareSid = New-Account 'smbshare' $false
-        $guestSid = New-Account 'smbguest' $true
+        $shareSids = @(New-Account 'smbshare' $false)
+        $guestSids = @(New-Account 'smbguest' $true)
+        if ($shareSids.Count -ne 1 -or $guestSids.Count -ne 1 -or $shareSids[0] -eq $guestSids[0]) { throw 'Account creation returned unexpected identity data' }
+        $shareSid = [string]$shareSids[0]
+        $guestSid = [string]$guestSids[0]
         Set-ProtectedDirectory $share -ShareSid $shareSid -GuestSid $guestSid
         Set-ProtectedDirectory (Join-Path $Root 'var\lib\samba\private')
         [IO.File]::WriteAllLines((Join-Path $work 'identity.txt'),[string[]]@($shareSid,$guestSid))
