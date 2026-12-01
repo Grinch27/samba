@@ -89,7 +89,14 @@ jobs:
             printf '%s  %s\n' "$zip_hash" "$kind/$filename" | sha256sum -c -
             unzip -tq "$kind/$filename" >/dev/null
           }
-          acquire installation .github/workflows/win7-installation-acceptance.yml samba-win7-install-zip-candidate install samba-4.25.1-win7-x64-candidate.zip
+          acquire installation .github/workflows/win7-functional-evidence.yml samba-win7-functional-accepted acceptance samba-4.25.1-win7-x64-candidate.zip
+          jq -e --arg zip "$(jq -r .installation.zip_sha256 "$review")" '
+            .status=="functional-acceptance-pass" and .zip_sha256==$zip and
+            .native_manager_pass==true and .native_whitelist_pass==true and
+            .container_tcp445_dual_stack_pass==true and .anonymous_denied==true and
+            .native_run_id==46617124376 and .container_run_id==46619282804 and
+            .win7_real_machine=="not-tested" and .lan_access=="not-tested"
+          ' installation/functional-evidence.json >/dev/null
           # Final source workflow must supply complete runtime AND Setup static sources.
           # It is intentionally unavailable until source correspondence is resolved.
           acquire source .github/workflows/win7-source-final.yml samba-corresponding-source-final sources samba-4.25.1-corresponding-source.zip
@@ -142,7 +149,7 @@ jobs:
           done
           draft
           jq -e '([.assets[].name] | sort) == (["samba-4.25.1-win7-x64.zip","samba-4.25.1-corresponding-source.zip","RELEASE-EVIDENCE.json","LICENSE-REVIEW.md","SHA256SUMS"] | sort)' release.json >/dev/null
-          notes='Experimental Windows 7 SP1 x64 pre-release. Tested on Windows Server 2022 hosted Runner; actual Win7 hardware not tested. Default loopback, explicit password and manual SCM service. Native SMB/firewall are not modified by the installer. See bundled management instructions, release evidence, source archive and checksums. Case-sensitive share behavior is a known compatibility constraint.'
+          notes='Experimental Windows 7 SP1 x64 pre-release. Native management and whitelist tested on Windows Server 2022 hosted Runner; TCP 445 tested in a Windows process-isolated container. Actual Win7 hardware and LAN access not tested. Default loopback, explicit password and manual SCM service. Native SMB/firewall are not modified by the installer. See bundled management instructions, release evidence, source archive and checksums. Case-sensitive share behavior is a known compatibility constraint.'
           jq -n --arg sha "$target" --arg notes "$notes" '{tag_name:"4.25.1",name:"4.25.1",target_commitish:$sha,body:$notes,draft:false,prerelease:true,make_latest:"false"}' > publish.json
           gh api --method PATCH "repos/$repo/releases/$release" --input publish.json > published.json
           jq -e '.id == 464396287 and .draft == false and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' published.json >/dev/null

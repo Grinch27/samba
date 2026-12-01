@@ -1,0 +1,95 @@
+# Aggregate the exact previously tested ZIP without repeating successful installation.
+# Both actual native manager/whitelist tests and isolated TCP 445 protocol are required.
+# This workflow cannot publish, alter services or approve missing licence materials.
+name: Accept exact Samba 4.25.1 functional ZIP
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-functional-evidence.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Bind native and isolated acceptance to identical ZIP bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          [[ "$repo" == Grinch27/samba ]]
+          work="$RUNNER_TEMP/functional-evidence"
+          mkdir "$work"
+          cd "$work"
+          native=46617124376
+          container=46619282804
+          artifact=15471905167
+          outer=9b8c3f1d673e48bbd231a136785092bd79270b1eea3f10bb7f3e621956661e3e
+          inner=e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499
+          repo_id=$(gh api "repos/$repo" --jq .id)
+          gh api "repos/$repo/actions/runs/$native" |
+            jq -e '.head_sha=="015dbd341133af04a3f71a45ffaaf3a079c87e50" and .head_branch=="main" and .head_repository.id==.repository.id and .path==".github/workflows/win7-installation-acceptance.yml" and .conclusion=="failure"' >/dev/null
+          gh api "repos/$repo/actions/runs/$native/jobs?per_page=100" |
+            jq -e 'any(.jobs[]; .name=="restore" and .conclusion=="success") and any(.jobs[]; .id==142537132539 and .name=="install" and .conclusion=="failure")' >/dev/null
+          gh api "repos/$repo/actions/runs/$container" |
+            jq -e '.head_sha=="b048ec6684a87976c22ffc5452969643b7e48305" and .head_branch=="main" and .head_repository.id==.repository.id and .path==".github/workflows/win7-tcp445-container-research.yml" and .conclusion=="success"' >/dev/null
+          gh api "repos/$repo/actions/runs/$container/jobs?per_page=100" |
+            jq -e 'any(.jobs[]; .id==142544453593 and .name=="probe" and .conclusion=="success")' >/dev/null
+          gh api "repos/$repo/actions/jobs/142537132539/logs" > native.log
+          gh api "repos/$repo/actions/jobs/142544453593/logs" > container.log
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          def records(path):
+              return {re.sub(r"^\d{4}-\d\d-\d\dT\S+Z ", "", line)
+                      for line in Path(path).read_text(errors="replace").splitlines()}
+          native = records("native.log")
+          container = records("container.log")
+          def require(lines, expected):
+              absent = sorted(set(expected)-lines)
+              if absent:
+                  raise RuntimeError(f"Missing actual log records: {absent}")
+          common = ["Wrong password rejection PASS", "Unprivileged guest account rejection PASS",
+                    "Unknown account rejection PASS"]
+          for host in ("127.0.0.1", "::1"):
+              common.append(f"{host} anonymous share rejection PASS: 0xc0000022")
+              for dialect in ("0x0210","0x0311"):
+                  common.extend((f"{host} dialect={dialect} signed authentication and tree connect PASS",
+                                 f"{host} dialect={dialect} signed create/write/rename/read/delete PASS"))
+          require(native, common + ["Exact candidate ZIP extraction PASS",
+              "One-click deployment PASS", "Exact Setup package set PASS: 83 packages, no Python package",
+              "Previous password rejection PASS", "Whitelist allowed 127.0.0.1 / denied ::1 PASS",
+              "Whitelist allowed ::1 / denied 127.0.0.1 PASS",
+              "Formal management actions and retention PASS"])
+          if not any("TCP 445 release gate remains blocked" in line and "throw" not in line for line in native):
+              raise RuntimeError("Native failure was not attributable to TCP 445 gate")
+          require(container, common + ["Host native SMB untouched; container TCP 445 availability PASS",
+              "Exact candidate ZIP SHA256: e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499",
+              "Container Samba TCP 445 exact listeners PASS",
+              "Container native TCP 445 dual-stack SMB acceptance PASS"])
+          print("Both native and container functional evidence PASS")
+          PY
+          gh api "repos/$repo/actions/artifacts/$artifact" |
+            jq -e --arg digest "sha256:$outer" --argjson run "$native" --argjson repo "$repo_id" '.name=="samba-win7-install-zip-candidate" and .expired==false and .digest==$digest and .workflow_run.id==$run and .workflow_run.repository_id==$repo and .workflow_run.head_repository_id==$repo and .workflow_run.head_branch=="main"' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$artifact/zip" > outer.zip
+          printf '%s  outer.zip\n' "$outer" | sha256sum -c -
+          mkdir accepted
+          unzip -p outer.zip samba-4.25.1-win7-x64-candidate.zip > accepted/samba-4.25.1-win7-x64-candidate.zip
+          cd accepted
+          printf '%s  samba-4.25.1-win7-x64-candidate.zip\n' "$inner" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          jq -n --arg zip "$inner" --arg outer "$outer" --argjson native "$native" --argjson container "$container" --argjson artifact "$artifact" '{status:"functional-acceptance-pass",zip_sha256:$zip,original_artifact_id:$artifact,original_artifact_sha256:$outer,native_run_id:$native,container_run_id:$container,native_manager_pass:true,native_whitelist_pass:true,container_tcp445_dual_stack_pass:true,anonymous_denied:true,win7_real_machine:"not-tested",lan_access:"not-tested",native_port_445:"occupied-by-windows-smb"}' > functional-evidence.json
+          echo 'Exact tested installation ZIP accepted; licence gate is separate'
+      - uses: actions/upload-artifact@main
+        with:
+          name: samba-win7-functional-accepted
+          path: ${{ runner.temp }}/functional-evidence/accepted/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
