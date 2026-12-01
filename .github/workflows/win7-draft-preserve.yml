@@ -1,0 +1,106 @@
+# 待确认：Draft Release 暂存资产的实际下载、摘要及未来转正流程。
+# 歧义：暂存不是正式发布；未完成的 SCM/Win7/安全验收不得标记为通过。
+# 后续研究：正式 ZIP、对应源码、最终资产精确清单及转正门禁。
+# 优化：仅固定已验证输入，不重复编译、不复制全部工具链。
+# 风险：仅允许唯一版本 Draft；禁止公开、改动现有 tag 或覆盖任何资产。
+# 验证：固定 Run/Artifact ID、同仓库 main、原始 digest、下载回验。
+name: Preserve Samba 4.25.1 research inputs in draft
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-draft-preserve.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: samba-release-4.25.1
+  cancel-in-progress: false
+
+jobs:
+  preserve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: '4.25.1'
+    steps:
+      - name: Verify source artifacts and preserve only in the version draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          work="$RUNNER_TEMP/samba-preserve"
+          mkdir -p "$work"
+          cd "$work"
+          repo_id=$(gh api "repos/$repo" --jq .id)
+          gh api "repos/$repo/actions/runs/45965674410/jobs?per_page=100" |
+            jq -e 'any(.jobs[]; any(.steps[]?; .name == "Retain compiled research inputs before account validation" and .conclusion == "success"))' >/dev/null
+          gh api "repos/$repo/actions/runs/46593820425" |
+            jq -e '.conclusion == "success" and .path == ".github/workflows/win7-managed-deployment-research.yml"' >/dev/null
+          gh api "repos/$repo/actions/runs/46593820425/jobs?per_page=100" |
+            jq -e 'any(.jobs[]; .name == "minimal-install" and .conclusion == "success")' >/dev/null
+          gh api "repos/$repo/actions/runs/46594234832" |
+            jq -e '.conclusion == "success" and .path == ".github/workflows/win7-smb-protocol-research.yml" and .head_sha == "259501357c47af18e9b9a19f29a3340be40dba6d"' >/dev/null
+          files=()
+          for entry in '15184915527:45965674410:samba-win7-compiled-inputs' '15460243375:46593820425:samba-offline-repository-candidate'; do
+            IFS=: read -r id run name <<< "$entry"
+            gh api "repos/$repo/actions/artifacts/$id" > "$id.json"
+            jq -e --arg name "$name" --argjson id "$id" --argjson run "$run" --argjson repo "$repo_id" '
+              .id == $id and .name == $name and .expired == false and
+              .workflow_run.id == $run and .workflow_run.repository_id == $repo and
+              .workflow_run.head_repository_id == $repo and .workflow_run.head_branch == "main" and
+              (.digest | test("^sha256:[a-f0-9]{64}$"))
+            ' "$id.json" >/dev/null
+            file="research-$name-run-$run.zip"
+            gh api "repos/$repo/actions/artifacts/$id/zip" > "$file"
+            hash=$(jq -r '.digest | sub("^sha256:";"")' "$id.json")
+            printf '%s  %s\n' "$hash" "$file" | sha256sum -c -
+            unzip -tq "$file" >/dev/null
+            files+=("$file")
+          done
+          jq -s '{status:"research-only-not-for-publication",artifacts:map({id,name,digest,size_in_bytes,workflow_run})}' \
+            15184915527.json 15460243375.json > research-provenance.json
+          files+=(research-provenance.json)
+          sha256sum "research-samba-win7-compiled-inputs-run-45965674410.zip" \
+            "research-samba-offline-repository-candidate-run-46593820425.zip" \
+            research-provenance.json > research-SHA256SUMS.txt
+          files+=(research-SHA256SUMS.txt)
+          gh api --paginate "repos/$repo/releases?per_page=100" | jq -s add > releases.json
+          count=$(jq --arg v "$VERSION" '[.[] | select(.tag_name == $v)] | length' releases.json)
+          if [[ "$count" == 0 ]]; then
+            gh api "repos/$repo/git/matching-refs/tags/$VERSION" |
+              jq -e --arg ref "refs/tags/$VERSION" 'all(.[]; .ref != $ref)' >/dev/null
+            gh release create "$VERSION" --repo "$repo" --draft --prerelease --title "$VERSION" \
+              --target "$GITHUB_SHA" --notes 'Internal research inputs only. Not a verified installation package. Do not publish until all release gates pass.'
+          elif [[ "$count" != 1 ]]; then
+            echo 'Multiple matching releases; refusing to write' >&2
+            exit 1
+          fi
+          gh api --paginate "repos/$repo/releases?per_page=100" | jq -s add |
+            jq -e --arg v "$VERSION" '[.[] | select(.tag_name == $v)] | select(length == 1) | .[0] | select(.draft and .name == $v)' > release.json
+          release_id=$(jq -r .id release.json)
+          for file in "${files[@]}"; do
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            size=$(stat -c %s "$file")
+            gh api "repos/$repo/releases/$release_id" > release.json
+            jq -e --arg v "$VERSION" '.draft and .tag_name == $v and .name == $v' release.json >/dev/null
+            existing=$(jq --arg name "$file" '[.assets[] | select(.name == $name)] | length' release.json)
+            if [[ "$existing" == 0 ]]; then
+              gh release upload "$VERSION" "$file" --repo "$repo"
+            elif [[ "$existing" != 1 ]]; then
+              exit 1
+            fi
+            gh api "repos/$repo/releases/$release_id" > release.json
+            jq -e --arg v "$VERSION" --arg name "$file" --arg hash "sha256:$hash" --argjson size "$size" \
+              '.draft and .tag_name == $v and any(.assets[]; .name == $name and .digest == $hash and .size == $size and .state == "uploaded")' release.json >/dev/null
+            asset_id=$(jq -r --arg name "$file" '.assets[] | select(.name == $name) | .id' release.json)
+            gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset_id" > "$file.verify"
+            printf '%s  %s\n' "$hash" "$file.verify" | sha256sum -c -
+            rm -- "$file.verify"
+          done
+          echo "Draft preservation PASS: release ID $release_id; public publication not performed"
