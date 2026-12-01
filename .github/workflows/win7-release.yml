@@ -1,0 +1,150 @@
+# Release only after evidence-based review of the exact tested ZIP and complete sources.
+# A missing/incomplete release review is a hard stop, never an automatic approval.
+# Authorized scope: existing version 4.25.1 draft only; exact five research assets.
+name: Publish accepted Samba 4.25.1 pre-release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - deployment/release/4.25.1.json
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: samba-release-4.25.1
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify reviewed evidence and publish exact accepted bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          [[ "$repo" == Grinch27/samba ]]
+          review="$GITHUB_WORKSPACE/deployment/release/4.25.1.json"
+          test -f "$review" || { echo 'BLOCKED: complete release review is not present'; exit 1; }
+          # Require explicit evidence paths, not just a bare approval boolean.
+          jq -e '
+            .version == "4.25.1" and .status == "reviewed-for-pre-release" and
+            .setup_static_sources_complete == true and .runtime_sources_complete == true and
+            .license_notices_complete == true and .tcp445_dual_stack == true and
+            .anonymous_denied == true and .whitelist_dual_stack == true and
+            .win7_real_machine == "not-tested" and
+            (.license_review | type == "string" and length > 0) and
+            (.installation.run_id | type == "number") and
+            (.installation.artifact_id | type == "number") and
+            (.installation.head_sha | test("^[0-9a-f]{40}$")) and
+            (.installation.artifact_sha256 | test("^[0-9a-f]{64}$")) and
+            (.installation.zip_sha256 | test("^[0-9a-f]{64}$")) and
+            (.source.run_id | type == "number") and
+            (.source.artifact_id | type == "number") and
+            (.source.head_sha | test("^[0-9a-f]{40}$")) and
+            (.source.artifact_sha256 | test("^[0-9a-f]{64}$")) and
+            (.source.zip_sha256 | test("^[0-9a-f]{64}$"))
+          ' "$review" >/dev/null
+          license_review=$(jq -r .license_review "$review")
+          [[ "$license_review" =~ ^docs/[A-Za-z0-9_.-]+\.md$ ]]
+          test -s "$GITHUB_WORKSPACE/$license_review"
+          work="$RUNNER_TEMP/samba-release"
+          mkdir "$work"
+          cd "$work"
+          repo_id=$(gh api "repos/$repo" --jq .id)
+          target=$(jq -r .installation.head_sha "$review")
+          # The acceptance revision must remain an ancestor of this reviewed revision.
+          git -C "$GITHUB_WORKSPACE" fetch --unshallow origin main || git -C "$GITHUB_WORKSPACE" fetch origin main
+          git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$target" "$GITHUB_SHA"
+          function acquire() {
+            local kind="$1" workflow="$2" artifact_name="$3" job="$4" filename="$5"
+            local run artifact sha archive_hash zip_hash
+            run=$(jq -r ".$kind.run_id" "$review")
+            artifact=$(jq -r ".$kind.artifact_id" "$review")
+            sha=$(jq -r ".$kind.head_sha" "$review")
+            archive_hash=$(jq -r ".$kind.artifact_sha256" "$review")
+            zip_hash=$(jq -r ".$kind.zip_sha256" "$review")
+            gh api "repos/$repo/actions/runs/$run" |
+              jq -e --arg sha "$sha" --arg path "$workflow" '.head_sha == $sha and .head_branch == "main" and .head_repository.id == .repository.id and .path == $path and .conclusion == "success"' >/dev/null
+            gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" |
+              jq -e --arg job "$job" 'any(.jobs[]; .name == $job and .conclusion == "success")' >/dev/null
+            gh api "repos/$repo/actions/artifacts/$artifact" |
+              jq -e --arg name "$artifact_name" --arg hash "sha256:$archive_hash" --argjson run "$run" --argjson repo "$repo_id" '.name == $name and .expired == false and .digest == $hash and .workflow_run.id == $run and .workflow_run.repository_id == $repo and .workflow_run.head_repository_id == $repo and .workflow_run.head_branch == "main"' >/dev/null
+            gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$kind.outer.zip"
+            printf '%s  %s\n' "$archive_hash" "$kind.outer.zip" | sha256sum -c -
+            unzip -tq "$kind.outer.zip" >/dev/null
+            mkdir "$kind"
+            unzip -q "$kind.outer.zip" -d "$kind"
+            test -f "$kind/$filename"
+            printf '%s  %s\n' "$zip_hash" "$kind/$filename" | sha256sum -c -
+            unzip -tq "$kind/$filename" >/dev/null
+          }
+          acquire installation .github/workflows/win7-installation-acceptance.yml samba-win7-install-zip-candidate install samba-4.25.1-win7-x64-candidate.zip
+          # Final source workflow must supply complete runtime AND Setup static sources.
+          # It is intentionally unavailable until source correspondence is resolved.
+          acquire source .github/workflows/win7-source-final.yml samba-corresponding-source-final sources samba-4.25.1-corresponding-source.zip
+          mv installation/samba-4.25.1-win7-x64-candidate.zip samba-4.25.1-win7-x64.zip
+          mv source/samba-4.25.1-corresponding-source.zip .
+          cp "$review" RELEASE-EVIDENCE.json
+          cp "$GITHUB_WORKSPACE/$license_review" LICENSE-REVIEW.md
+          sha256sum samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md > SHA256SUMS
+          release=464396287
+          gh api "repos/$repo/git/matching-refs/tags/4.25.1" | jq -e 'all(.[]; .ref != "refs/tags/4.25.1")' >/dev/null
+          function draft() {
+            gh api "repos/$repo/releases/$release" > release.json
+            jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
+          }
+          draft
+          final=(samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md SHA256SUMS)
+          for file in "${final[@]}"; do
+            draft
+            count=$(jq --arg name "$file" '[.assets[]|select(.name == $name)]|length' release.json)
+            if [[ "$count" == 0 ]]; then
+              curl --fail-with-body --silent --show-error --request POST \
+                --header "Authorization: Bearer $GH_TOKEN" \
+                --header 'Content-Type: application/octet-stream' \
+                --data-binary "@$file" \
+                "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json
+            elif [[ "$count" != 1 ]]; then exit 1; fi
+            draft
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            size=$(stat -c %s "$file")
+            asset=$(jq -er --arg name "$file" --arg hash "sha256:$hash" --argjson size "$size" '.assets[] | select(.name == $name and .digest == $hash and .size == $size and .state == "uploaded") | .id' release.json)
+            gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > "$file.verify"
+            printf '%s  %s\n' "$hash" "$file.verify" | sha256sum -c -
+            rm -- "$file.verify"
+          done
+          echo 'Final asset upload and download verification PASS'
+          # Only the five previously authorized research assets may be removed.
+          for entry in \
+            '816219839:research-provenance.json' \
+            '816219598:research-samba-win7-compiled-inputs-run-45965674410.zip' \
+            '816219716:research-samba-offline-repository-candidate-run-46593820425.zip' \
+            '816219894:research-SHA256SUMS.txt' \
+            '816424924:research-samba-corresponding-source-run-46598604089.zip'; do
+            IFS=: read -r id name <<< "$entry"
+            draft
+            count=$(jq --argjson id "$id" '[.assets[] | select(.id == $id)] | length' release.json)
+            if [[ "$count" == 1 ]]; then
+              jq -e --argjson id "$id" --arg name "$name" 'any(.assets[]; .id == $id and .name == $name)' release.json >/dev/null
+              gh api --method DELETE "repos/$repo/releases/assets/$id"
+            elif [[ "$count" != 0 ]]; then exit 1; fi
+          done
+          draft
+          jq -e '([.assets[].name] | sort) == (["samba-4.25.1-win7-x64.zip","samba-4.25.1-corresponding-source.zip","RELEASE-EVIDENCE.json","LICENSE-REVIEW.md","SHA256SUMS"] | sort)' release.json >/dev/null
+          notes='Experimental Windows 7 SP1 x64 pre-release. Tested on Windows Server 2022 hosted Runner; actual Win7 hardware not tested. Default loopback, explicit password and manual SCM service. Native SMB/firewall are not modified by the installer. See bundled management instructions, release evidence, source archive and checksums. Case-sensitive share behavior is a known compatibility constraint.'
+          jq -n --arg sha "$target" --arg notes "$notes" '{tag_name:"4.25.1",name:"4.25.1",target_commitish:$sha,body:$notes,draft:false,prerelease:true,make_latest:"false"}' > publish.json
+          gh api --method PATCH "repos/$repo/releases/$release" --input publish.json > published.json
+          jq -e '.id == 464396287 and .draft == false and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' published.json >/dev/null
+          gh api "repos/$repo/git/ref/tags/4.25.1" | jq -e --arg sha "$target" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          echo 'Pre-release published at the tested source revision'
