@@ -77,6 +77,13 @@ jobs:
           # The acceptance revision must remain an ancestor of this reviewed revision.
           git -C "$GITHUB_WORKSPACE" fetch --unshallow origin main || git -C "$GITHUB_WORKSPACE" fetch origin main
           git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$target" "$GITHUB_SHA"
+          function verify_run() {
+            local run="$1" sha="$2" workflow="$3" job="$4"
+            gh api "repos/$repo/actions/runs/$run" |
+              jq -e --arg sha "$sha" --arg path "$workflow" '.head_sha == $sha and .head_branch == "main" and .head_repository.id == .repository.id and .path == $path and .conclusion == "success"' >/dev/null
+            gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" |
+              jq -e --arg job "$job" 'any(.jobs[]; .name == $job and .conclusion == "success")' >/dev/null
+          }
           function acquire() {
             local kind="$1" workflow="$2" artifact_name="$3" job="$4" filename="$5"
             local run artifact sha archive_hash zip_hash
@@ -85,10 +92,7 @@ jobs:
             sha=$(jq -r ".$kind.head_sha" "$review")
             archive_hash=$(jq -r ".$kind.artifact_sha256" "$review")
             zip_hash=$(jq -r ".$kind.zip_sha256" "$review")
-            gh api "repos/$repo/actions/runs/$run" |
-              jq -e --arg sha "$sha" --arg path "$workflow" '.head_sha == $sha and .head_branch == "main" and .head_repository.id == .repository.id and .path == $path and .conclusion == "success"' >/dev/null
-            gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" |
-              jq -e --arg job "$job" 'any(.jobs[]; .name == $job and .conclusion == "success")' >/dev/null
+            verify_run "$run" "$sha" "$workflow" "$job"
             gh api "repos/$repo/actions/artifacts/$artifact" |
               jq -e --arg name "$artifact_name" --arg hash "sha256:$archive_hash" --argjson run "$run" --argjson repo "$repo_id" '.name == $name and .expired == false and .digest == $hash and .workflow_run.id == $run and .workflow_run.repository_id == $repo and .workflow_run.head_repository_id == $repo and .workflow_run.head_branch == "main"' >/dev/null
             gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$kind.outer.zip"
@@ -117,20 +121,47 @@ jobs:
           gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/816768490" > installation/samba-4.25.1-win7-x64-candidate.zip
           printf '%s  installation/samba-4.25.1-win7-x64-candidate.zip\n' 'e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499' | sha256sum -c -
           unzip -tq installation/samba-4.25.1-win7-x64-candidate.zip >/dev/null
-          # Final source workflow must supply complete runtime AND Setup static sources.
-          # It is intentionally unavailable until source correspondence is resolved.
-          acquire source .github/workflows/win7-source-final.yml samba-corresponding-source-final sources samba-4.25.1-corresponding-source.zip
-          mv installation/samba-4.25.1-win7-x64-candidate.zip samba-4.25.1-win7-x64.zip
-          mv source/samba-4.25.1-corresponding-source.zip .
-          cp "$review" RELEASE-EVIDENCE.json
-          cp "$GITHUB_WORKSPACE/$license_review" LICENSE-REVIEW.md
-          sha256sum samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md > SHA256SUMS
           release=464396287
           gh api "repos/$repo/git/matching-refs/tags/4.25.1" | jq -e 'all(.[]; .ref != "refs/tags/4.25.1")' >/dev/null
           function draft() {
             gh api "repos/$repo/releases/$release" > release.json
             jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
           }
+          # Final source workflow must supply complete runtime AND Setup static sources.
+          # prepare-draft still requires the original final Artifact. Only publish
+          # may reuse the exact formal ZIP already staged in this same Draft.
+          if [[ "$RELEASE_OPERATION" == prepare-draft ]]; then
+            acquire source .github/workflows/win7-source-final.yml samba-corresponding-source-final sources samba-4.25.1-corresponding-source.zip
+          elif [[ "$RELEASE_OPERATION" == publish ]]; then
+            [[ "$RELEASE_APPROVAL" == DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1 ]]
+            source_run=$(jq -r .source.run_id "$review")
+            source_sha=$(jq -r .source.head_sha "$review")
+            source_hash=$(jq -r .source.zip_sha256 "$review")
+            verify_run "$source_run" "$source_sha" .github/workflows/win7-source-final.yml sources
+            draft
+            source_asset=$(jq -er --arg digest "sha256:$source_hash" '
+              [.assets[] | select(.name == "samba-4.25.1-corresponding-source.zip")] |
+              select(length == 1) | .[0] |
+              select(.state == "uploaded" and .digest == $digest and
+                (.id | type == "number") and .id > 0 and
+                (.size | type == "number") and .size > 0)
+            ' release.json) || { echo "BLOCKED: exact formal source asset not present in Draft" >&2; exit 1; }
+            source_asset_id=$(jq -er .id <<< "$source_asset")
+            source_size=$(jq -er .size <<< "$source_asset")
+            mkdir source
+            gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$source_asset_id" > source/samba-4.25.1-corresponding-source.zip
+            [[ "$(stat -c %s source/samba-4.25.1-corresponding-source.zip)" == "$source_size" ]]
+            printf '%s  source/samba-4.25.1-corresponding-source.zip\n' "$source_hash" | sha256sum -c -
+            unzip -tq source/samba-4.25.1-corresponding-source.zip >/dev/null
+          else
+            echo "BLOCKED: unsupported release operation" >&2
+            exit 1
+          fi
+          mv installation/samba-4.25.1-win7-x64-candidate.zip samba-4.25.1-win7-x64.zip
+          mv source/samba-4.25.1-corresponding-source.zip .
+          cp "$review" RELEASE-EVIDENCE.json
+          cp "$GITHUB_WORKSPACE/$license_review" LICENSE-REVIEW.md
+          sha256sum samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md > SHA256SUMS
           draft
           final=(samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md SHA256SUMS)
           # Build the expected formal identities before the first remote mutation.
@@ -150,6 +181,12 @@ jobs:
               def same($a): .name == $a.name and .digest == $a.digest and .size == $a.size;
               (.assets | length == ([.[].name] | unique | length)) and
               (.assets | length == ([.[].id] | unique | length)) and
+              # Publication requires the previously staged complete formal set.
+              # Their identities must match the same locally generated release evidence.
+              (.assets as $assets |
+                if $operation == "publish" then
+                  all($formal[0][]; .name as $name | any($assets[]; .name == $name))
+                else true end) and
               all(.assets[];
                 . as $a |
                 (.id | type == "number") and .id > 0 and .state == "uploaded" and
@@ -170,6 +207,7 @@ jobs:
             check_assets
             count=$(jq --arg name "$file" '[.assets[]|select(.name == $name)]|length' release.json)
             if [[ "$count" == 0 ]]; then
+              [[ "$RELEASE_OPERATION" == prepare-draft ]] || { echo "BLOCKED: formal Draft set is incomplete" >&2; exit 1; }
               curl --fail-with-body --silent --show-error --request POST \
                 --header "Authorization: Bearer $GH_TOKEN" \
                 --header 'Content-Type: application/octet-stream' \
