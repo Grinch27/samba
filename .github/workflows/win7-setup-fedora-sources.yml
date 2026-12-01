@@ -62,10 +62,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends rpm
           export GNUPGHOME="$RUNNER_TEMP/fedora-keys"
           mkdir -m 700 "$GNUPGHOME"
-          curl -fsSL --retry 2 --max-time 60 https://fedoraproject.org/fedora.gpg -o fedora.gpg
-          gpg --batch --import fedora.gpg
+          # Fedora 42 is EOL; current fedora.gpg omits its archived certificate.
+          # Retrieve the archived certificate, but trust only the full fingerprint
+          # independently published at https://fedoraproject.org/en/security/.
           fingerprint=B0F4950458F69E1150C6C5EDC8AC4916105EF944
-          gpg --batch --armor --export "$fingerprint" > fedora-42.asc
+          curl -fsSL --retry 2 --max-time 60 https://raw.githubusercontent.com/rpm-software-management/distribution-gpg-keys/main/keys/fedora/RPM-GPG-KEY-fedora-42-primary -o fedora-42.asc
+          actual=$(gpg --batch --with-colons --show-keys fedora-42.asc | awk -F: '$1 == "fpr" {print $10; exit}')
+          test "$actual" = "$fingerprint"
+          gpg --batch --import fedora-42.asc
           test -s fedora-42.asc
           gpg --batch --with-colons --show-keys fedora-42.asc | grep -F "$fingerprint"
           db="$RUNNER_TEMP/fedora-rpmdb"
