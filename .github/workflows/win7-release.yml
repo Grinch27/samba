@@ -65,7 +65,8 @@ jobs:
           mkdir "$work"
           cd "$work"
           repo_id=$(gh api "repos/$repo" --jq .id)
-          target=$(jq -r .installation.head_sha "$review")
+          # Tag the source revision that actually produced the tested ZIP.
+          target=015dbd341133af04a3f71a45ffaaf3a079c87e50
           # The acceptance revision must remain an ancestor of this reviewed revision.
           git -C "$GITHUB_WORKSPACE" fetch --unshallow origin main || git -C "$GITHUB_WORKSPACE" fetch origin main
           git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$target" "$GITHUB_SHA"
@@ -92,14 +93,23 @@ jobs:
             printf '%s  %s\n' "$zip_hash" "$kind/$filename" | sha256sum -c -
             unzip -tq "$kind/$filename" >/dev/null
           }
-          acquire installation .github/workflows/win7-functional-evidence.yml samba-win7-functional-accepted acceptance samba-4.25.1-win7-x64-candidate.zip
-          jq -e --arg zip "$(jq -r .installation.zip_sha256 "$review")" '
-            .status=="functional-acceptance-pass" and .zip_sha256==$zip and
-            .native_manager_pass==true and .native_whitelist_pass==true and
-            .container_tcp445_dual_stack_pass==true and .anonymous_denied==true and
-            .native_run_id==46617124376 and .container_run_id==46619282804 and
-            .win7_real_machine=="not-tested" and .lan_access=="not-tested"
-          ' installation/functional-evidence.json >/dev/null
+          # The accepted ZIP is now permanently staged in this same Draft.
+          # The functional Artifact may expire; never rebuild or substitute it.
+          jq -e '.installation.run_id==46620210703 and
+            .installation.artifact_id==15472461824 and
+            .installation.head_sha=="4dfe75041d35a96a200339d7588881c1185c339e" and
+            .installation.artifact_sha256=="dd9eccafa9cf71b7d308b85bae25f7512277960c697b47645772d93732efd28d" and
+            .installation.zip_sha256=="e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499"' "$review" >/dev/null
+          gh api "repos/$repo/actions/runs/46620210703" |
+            jq -e '.head_sha=="4dfe75041d35a96a200339d7588881c1185c339e" and .head_branch=="main" and .head_repository.id==.repository.id and .path==".github/workflows/win7-functional-evidence.yml" and .conclusion=="success"' >/dev/null
+          gh api "repos/$repo/actions/runs/46620787682" |
+            jq -e '.head_sha=="2e79f21e66f261aa7ba6684a64f615b2922b01e3" and .head_branch=="main" and .head_repository.id==.repository.id and .path==".github/workflows/win7-functional-preserve.yml" and .conclusion=="success"' >/dev/null
+          gh api "repos/$repo/releases/464396287" |
+            jq -e '.draft and .prerelease and .tag_name=="4.25.1" and any(.assets[]; .id==816768490 and .name=="samba-4.25.1-win7-x64.zip" and .size==57472289 and .state=="uploaded" and .digest=="sha256:e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499")' >/dev/null
+          mkdir installation
+          gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/816768490" > installation/samba-4.25.1-win7-x64-candidate.zip
+          printf '%s  installation/samba-4.25.1-win7-x64-candidate.zip\n' 'e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499' | sha256sum -c -
+          unzip -tq installation/samba-4.25.1-win7-x64-candidate.zip >/dev/null
           # Final source workflow must supply complete runtime AND Setup static sources.
           # It is intentionally unavailable until source correspondence is resolved.
           acquire source .github/workflows/win7-source-final.yml samba-corresponding-source-final sources samba-4.25.1-corresponding-source.zip
