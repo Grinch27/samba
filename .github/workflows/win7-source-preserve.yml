@@ -1,0 +1,62 @@
+# Preserve the verified source candidate only; never publish or replace assets.
+# Final licence review, manager/security and release bundle gates remain separate.
+name: Preserve corresponding source candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-source-preserve.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: samba-release-4.25.1
+  cancel-in-progress: false
+jobs:
+  preserve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Validate source provenance and retain exact archive in existing draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          run=46598604089
+          artifact=15462398886
+          release=464396287
+          expected=ab565b88fd198f9ff40aed63951d2bc9912e3126b3e3fd7f9048c350eea3a810
+          file=research-samba-corresponding-source-run-46598604089.zip
+          cd "$RUNNER_TEMP"
+          repo_id=$(gh api "repos/$repo" --jq .id)
+          gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha '046fcc47bcf996f7a0b8cba4d18fddea1ac49cb5' '.head_sha == $sha and .head_branch == "main" and .head_repository.id == .repository.id and .conclusion == "success" and .path == ".github/workflows/win7-source-research.yml"' >/dev/null
+          gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" | jq -e 'any(.jobs[]; .name == "sources" and .conclusion == "success")' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$artifact" | jq -e --arg digest "sha256:$expected" --argjson repo "$repo_id" --argjson run "$run" '.name == "samba-corresponding-source-candidate" and .expired == false and .digest == $digest and .workflow_run.id == $run and .workflow_run.repository_id == $repo and .workflow_run.head_repository_id == $repo and .workflow_run.head_branch == "main"' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$file"
+          printf '%s  %s\n' "$expected" "$file" | sha256sum -c -
+          unzip -tq "$file" >/dev/null
+          mkdir source-check
+          unzip -q "$file" -d source-check
+          (cd source-check; sha256sum -c SHA256SUMS; unzip -tq samba-4.25.1-corresponding-source-candidate.zip >/dev/null)
+          gh api "repos/$repo/releases/$release" > release.json
+          jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
+          count=$(jq --arg name "$file" '[.assets[]|select(.name == $name)]|length' release.json)
+          if [[ "$count" == 0 ]]; then
+            curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" \
+              "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json
+            jq -e --arg name "$file" '.name == $name and .state == "uploaded"' uploaded.json >/dev/null
+          elif [[ "$count" != 1 ]]; then
+            exit 1
+          fi
+          gh api "repos/$repo/releases/$release" > release.json
+          asset=$(jq -er --arg name "$file" --arg digest "sha256:$expected" '. | select(.draft and .tag_name == "4.25.1") | .assets[] | select(.name == $name and .digest == $digest and .size == 411742858 and .state == "uploaded") | .id' release.json)
+          gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > source.verify.zip
+          printf '%s  source.verify.zip\n' "$expected" | sha256sum -c -
+          echo "Source candidate draft preservation PASS: asset $asset"
