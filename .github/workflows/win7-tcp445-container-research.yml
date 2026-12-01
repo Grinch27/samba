@@ -91,7 +91,7 @@ jobs:
           $image = (Get-Content (Join-Path $env:RUNNER_TEMP 'tcp445-image.txt') -Raw).Trim()
           $script = @'
           $ErrorActionPreference = 'Stop'
-          $root = 'C:\Samba'
+          $root = 'C:\acceptance\Samba'
           $bundle = 'C:\input\bundle'
           $manager = Join-Path $bundle 'management\manage.ps1'
           $hash = ((Get-Content (Join-Path $bundle 'SHA256SUMS')) | Where-Object {$_ -match '^[a-fA-F0-9]{64}  setup-x86_64\.exe$'}).Substring(0,64)
@@ -103,18 +103,22 @@ jobs:
           $passwordFile = Join-Path $secretDir 'password.txt'
           $password = 'aA1!' + [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
           [IO.File]::WriteAllText($passwordFile,$password+[char]10,(New-Object Text.UTF8Encoding($false)))
-          # Drive the same interactive password prompts through the console input.
-          # No CI-only override and no alteration of the packaged manager.
+          $password = $null
+          # Reuse the already validated hosted CI password-input path. Container
+          # inherits real hosted-runner identity; RUNNER_TEMP is compartment-local.
+          # Never try to automate Read-Host -AsSecureString through a pipe.
           function Manage([string]$action) {
-              $args = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$manager,'-Action',$action,'-Root',$root,'-Bundle',$bundle,'-SetupSha256',$hash,'-ManifestSha256',$manifest)
-              if ($action -eq 'Configure') {
-                  $password,$password | & powershell.exe @args
-              } else { & powershell.exe @args }
+              $args = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$manager,'-Action',$action,'-Root',$root,'-Bundle',$bundle,'-SetupSha256',$hash,'-ManifestSha256',$manifest,'-ResearchPort','1445')
+              if ($action -eq 'Configure') { $args += @('-ResearchPasswordFile',$passwordFile) }
+              & powershell.exe @args
               if ($LASTEXITCODE -ne 0) { throw "Container manager $action failed" }
           }
           try {
               Manage 'Install'
               Manage 'Configure'
+              # The exact shipped service wrapper reads this test setting. No
+              # modification to executables, service code or host network.
+              [IO.File]::WriteAllText((Join-Path $root 'etc\samba\manager\port'),"445"+[char]10,(New-Object Text.UTF8Encoding($false)))
               Manage 'Start'
               $env:SAMBA_TEST_PORT = '445'
               & C:\input\python\python.exe C:\input\managed-client.py $passwordFile (Join-Path $root 'smb')
@@ -131,7 +135,6 @@ jobs:
               }
           }
           '@
-          # Read-Host -AsSecureString may reject redirected stdin; do not fake PASS.
           $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-          docker run --rm --pull never --isolation process --network nat --user ContainerAdministrator --mount "type=bind,source=$dir,target=C:\input,readonly" $image powershell.exe -NoProfile -EncodedCommand $encoded
+          docker run --rm --pull never --isolation process --network nat --user ContainerAdministrator -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e RUNNER_OS -e RUNNER_TEMP=C:\acceptance --mount "type=bind,source=$dir,target=C:\input,readonly" $image powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded
           if ($LASTEXITCODE -ne 0) { throw 'Container deployment or protocol gate failed; no release approval' }
