@@ -1,9 +1,11 @@
+import os
 import sys
 import uuid
 from pathlib import Path
 
 from smbprotocol.connection import Connection, Dialects
-from smbprotocol.exceptions import SMBAuthenticationError, SMBResponseException
+from smbprotocol.exceptions import SMBAuthenticationError, SMBConnectionClosed, SMBResponseException
+from impacket.smbconnection import SMBConnection, SessionError
 from smbprotocol.file_info import FileRenameInformation
 from smbprotocol.open import (
     SMB2SetInfoRequest,
@@ -14,8 +16,11 @@ from smbprotocol.session import Session
 from smbprotocol.tree import TreeConnect
 
 
+PORT = int(os.environ.get('SAMBA_TEST_PORT', '1445'))
+
+
 def verify(host, dialect, password, share_dir):
-    connection = Connection(uuid.uuid4(), host, 1445, require_signing=True)
+    connection = Connection(uuid.uuid4(), host, PORT, require_signing=True)
     connection.connect(dialect=dialect, timeout=5)
     try:
         if connection.dialect != dialect:
@@ -83,7 +88,7 @@ def verify(host, dialect, password, share_dir):
 
 
 def reject_password(username, password, label):
-    connection = Connection(uuid.uuid4(), "127.0.0.1", 1445, require_signing=True)
+    connection = Connection(uuid.uuid4(), "127.0.0.1", PORT, require_signing=True)
     connection.connect(dialect=Dialects.SMB_3_1_1, timeout=5)
     try:
         try:
@@ -101,10 +106,59 @@ def reject_password(username, password, label):
         connection.disconnect(True)
 
 
+def reject_anonymous(host):
+    # Impacket explicitly sends anonymous NTLM authentication for empty credentials.
+    # Require an actual server status rather than treating client errors as success.
+    connection = SMBConnection(host, host, sess_port=PORT, timeout=10,
+                               preferredDialect=0x0210)
+    try:
+        try:
+            connection.login("", "")
+            connection.connectTree("smb")
+        except SessionError as exc:
+            if exc.getErrorCode() not in (0xC0000022, 0xC000006D, 0xC000006E, 0xC0000072):
+                raise
+            print(f"{host} anonymous share rejection PASS: 0x{exc.getErrorCode():08x}", flush=True)
+        else:
+            raise RuntimeError("Anonymous share access accepted")
+    finally:
+        connection.close()
+
+
+def reject_host(host, password):
+    connection = Connection(uuid.uuid4(), host, PORT, require_signing=True)
+    try:
+        try:
+            connection.connect(dialect=Dialects.SMB_3_1_1, timeout=5)
+            session = Session(connection, "root", password, require_encryption=False,
+                              auth_protocol="ntlm")
+            session.connect()
+            TreeConnect(session, "\\\\" + host + "\\smb").connect()
+        except SMBResponseException as exc:
+            if exc.status not in (0xC0000022, 0xC000006D, 0xC00000CC, 0xC00000D0):
+                raise
+        except (SMBConnectionClosed, OSError):
+            # CI must also match the fresh server-side "Denied connection" log.
+            pass
+        else:
+            raise RuntimeError(f"Non-whitelisted host {host} reached the share")
+        print(f"{host} whitelist negative client probe PASS", flush=True)
+    finally:
+        if connection.transport is not None:
+            connection.disconnect(True)
+
+
 def main():
     password = Path(sys.argv[1]).read_text(encoding="utf-8").strip()
     share_dir = Path(sys.argv[2])
+    if os.environ.get("SAMBA_TEST_ALLOW_ONLY"):
+        allowed = os.environ["SAMBA_TEST_ALLOW_ONLY"]
+        rejected = "::1" if allowed == "127.0.0.1" else "127.0.0.1"
+        verify(allowed, Dialects.SMB_3_1_1, password, share_dir)
+        reject_host(rejected, password)
+        return
     for host in ("127.0.0.1", "::1"):
+        reject_anonymous(host)
         for dialect in (Dialects.SMB_2_1_0, Dialects.SMB_3_1_1):
             verify(host, dialect, password, share_dir)
     reject_password("root", password + "-incorrect", "Wrong password")
