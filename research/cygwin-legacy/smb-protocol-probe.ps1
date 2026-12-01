@@ -69,7 +69,8 @@ try {
     & icacls.exe $private /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot protect passdb directory' }
     $shell = @'
-set -euo pipefail
+set -eEuo pipefail
+trap 'printf "Mapping failed at line %s\\n" "$LINENO" >&2' ERR
 export PATH=/usr/bin:/bin
 # Native wrapper verifies SYSTEM before invoking this script.
 system=$(getent passwd 18)
@@ -93,7 +94,8 @@ printf 'passwd: files db\ngroup: files db\n' > /etc/nsswitch.conf
     [IO.File]::WriteAllText((Join-Path $work 'secret.txt'), $password + [string][char]10, [Text.UTF8Encoding]::new($false))
     Remove-Variable password
     $second = @'
-set -euo pipefail
+set -eEuo pipefail
+trap 'printf "Protocol initialization failed at line %s (uid=%s gid=%s)\\n" "$LINENO" "$(id -u)" "$(id -g)" >&2' ERR
 export PATH=/usr/bin:/bin
 [[ $(id -u) == 0 && $(id -g) == 0 ]]
 [[ $(getent passwd 0) == *S-1-5-18* ]]
@@ -256,16 +258,21 @@ export PATH=/usr/bin:/bin
 system_dir=$(cygpath -u -S)
 "$system_dir/whoami.exe" /user /fo csv /nh | grep -F '"S-1-5-18"' >/dev/null
 work=$(dirname "$0")
-case "$(id -u)" in
-    18)
-        # First startup only: install the genuine SYSTEM files/db mapping.
-        if [ ! -s /var/lib/samba/private/passdb.tdb ]; then
-            /bin/bash --noprofile --norc "$work/map.sh"
-        fi
-        ;;
-    0) ;;
-    *) exit 1 ;;
-esac
+trap 'printf "SCM launcher failed at line %s (uid=%s gid=%s)\\n" "$LINENO" "$(id -u)" "$(id -g)" >&2' ERR
+if [ ! -f "$work/mapping-ready" ]; then
+    [[ $(id -u) == 18 ]]
+    /bin/bash --noprofile --norc "$work/map.sh"
+    test -s /etc/passwd
+    test -s /etc/group
+    printf 'SCM mapping preparation PASS\\n'
+    touch "$work/mapping-ready"
+    # End this Cygwin process tree before consuming the new SID mapping.
+    trap 'exit 0' TERM INT
+    for attempt in $(seq 1 60); do sleep 1; done
+    exit 1
+fi
+printf 'Fresh SCM process uid=%s gid=%s\\n' "$(id -u)" "$(id -g)"
+[[ $(id -u) == 0 && $(id -g) == 0 ]]
 exec /bin/bash --noprofile --norc "$work/probe.sh"
 '@
     $launcherPath = Join-Path $work 'service.sh'
@@ -313,7 +320,18 @@ exec /bin/bash --noprofile --norc "$work/probe.sh"
     }
     try {
         & $svc -S $task
-        if ($LASTEXITCODE -ne 0) { throw "cygrunsrv start failed ($LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) { throw "cygrunsrv mapping start failed ($LASTEXITCODE)" }
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while (-not (Test-Path -LiteralPath (Join-Path $work 'mapping-ready'))) {
+            if ([DateTime]::UtcNow -ge $deadline -or (Get-Service -Name $task).Status -eq 'Stopped') {
+                throw 'SCM mapping preparation did not complete'
+            }
+            Start-Sleep -Seconds 1
+        }
+        Stop-ResearchService
+        Write-Host 'SCM initial mapping process stopped PASS'
+        & $svc -S $task
+        if ($LASTEXITCODE -ne 0) { throw "cygrunsrv start after mapping failed ($LASTEXITCODE)" }
         Wait-ResearchListener
         & $Python $clientPath (Join-Path $work 'secret.txt') $share
         if ($LASTEXITCODE -ne 0) { throw "SMB client probe failed ($LASTEXITCODE)" }
