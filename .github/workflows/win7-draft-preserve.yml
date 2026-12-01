@@ -70,20 +70,11 @@ jobs:
             "research-samba-offline-repository-candidate-run-46593820425.zip" \
             research-provenance.json > research-SHA256SUMS.txt
           files+=(research-SHA256SUMS.txt)
-          gh api --paginate "repos/$repo/releases?per_page=100" | jq -s add > releases.json
-          count=$(jq --arg v "$VERSION" '[.[] | select(.tag_name == $v)] | length' releases.json)
-          if [[ "$count" == 0 ]]; then
-            gh api "repos/$repo/git/matching-refs/tags/$VERSION" |
-              jq -e --arg ref "refs/tags/$VERSION" 'all(.[]; .ref != $ref)' >/dev/null
-            gh release create "$VERSION" --repo "$repo" --draft --prerelease --title "$VERSION" \
-              --target "$GITHUB_SHA" --notes 'Internal research inputs only. Not a verified installation package. Do not publish until all release gates pass.'
-          elif [[ "$count" != 1 ]]; then
-            echo 'Multiple matching releases; refusing to write' >&2
-            exit 1
-          fi
-          gh api --paginate "repos/$repo/releases?per_page=100" | jq -s add |
-            jq -e --arg v "$VERSION" '[.[] | select(.tag_name == $v)] | select(length == 1) | .[0] | select(.draft and .name == $v)' > release.json
-          release_id=$(jq -r .id release.json)
+          # The authorized version draft already exists; never create another.
+          release_id=464396287
+          gh api "repos/$repo/releases/$release_id" > release.json
+          jq -e --arg v "$VERSION" --argjson id "$release_id" '.id == $id and .draft and .prerelease and .tag_name == $v and .name == $v' release.json >/dev/null
+          echo "Verified existing draft ID $release_id"
           for file in "${files[@]}"; do
             hash=$(sha256sum "$file" | cut -d' ' -f1)
             size=$(stat -c %s "$file")
@@ -91,7 +82,13 @@ jobs:
             jq -e --arg v "$VERSION" '.draft and .tag_name == $v and .name == $v' release.json >/dev/null
             existing=$(jq --arg name "$file" '[.assets[] | select(.name == $name)] | length' release.json)
             if [[ "$existing" == 0 ]]; then
-              gh release upload "$VERSION" "$file" --repo "$repo"
+              # Upload by immutable release ID, not the temporary draft tag URL.
+              curl --fail-with-body --silent --show-error --request POST \
+                --header "Authorization: Bearer $GH_TOKEN" \
+                --header 'Content-Type: application/octet-stream' \
+                --data-binary "@$file" \
+                "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$file" > uploaded.json
+              jq -e --arg name "$file" '.name == $name and .state == "uploaded"' uploaded.json >/dev/null
             elif [[ "$existing" != 1 ]]; then
               exit 1
             fi
