@@ -49,6 +49,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot set isolated share ACL' }
     & icacls.exe $share /deny ('*' + $guest.SID.Value + ':(OI)(CI)F') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot deny guest identity share access' }
+    # Samba's mode-only ACL fallback must see the share account as owner.
+    # Only change the newly installed, empty disposable share, never an existing tree.
+    if (@(Get-ChildItem -LiteralPath $share -Force).Count -ne 0) {
+        throw 'Refusing ownership changes on a nonempty research share'
+    }
+    & icacls.exe $share /setowner ('*' + $sid) | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot set dedicated share owner' }
+    $owner = (Get-Acl -LiteralPath $share).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -ne $sid) { throw 'Unexpected NTFS share owner SID' }
+    Write-Host 'Native NTFS dedicated share owner PASS'
     Write-Host 'Native NTFS share ACL:'
     & icacls.exe $share
     if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect isolated share ACL' }
@@ -90,6 +100,9 @@ uid=$(cut -d: -f3 <<< "$entry")
 guest_uid=$(getent passwd nobody | cut -d: -f3)
 [[ "$guest_uid" =~ ^[0-9]+$ && "$guest_uid" != 0 && "$guest_uid" != 18 && "$guest_uid" != "$uid" ]]
 printf 'Separate internal guest UID PASS\n'
+[[ $(stat -c '%u' /smb) == "$uid" ]]
+[[ $(stat -c '%a' /smb) =~ ^[0-7]*[2367][0-7][0-7]$ ]]
+printf 'Dedicated POSIX share owner and owner-write mode PASS\n'
 work=$(dirname "$0")
 IFS= read -r secret < "$work/secret.txt"
 printf '%s\n%s\n' "$secret" "$secret" | smbpasswd -L -s -a -c /etc/samba/smb.conf smbshare
@@ -119,7 +132,8 @@ printf 'Minimal runtime SYSTEM mapping and passdb PASS\n'
 # Explicit IP/netmask entries use Samba's existing manual-interface path.
 # The listener addresses and hosts allow/deny remain exactly loopback-only.
 # IPv6 uses a full mask because this Samba parser treats >2 characters as an address.
-smbd --daemon --foreground --no-process-group --debug-stdout -d '5 vfs:10 acls:10 auth:1 passdb:1' -s /etc/samba/smb.conf -p 1445 \
+# Allow smbd to create its own session: killkids() signals its process group on exit.
+smbd --daemon --foreground --debug-stdout -d '3 vfs:5 acls:5 auth:1 passdb:1' -s /etc/samba/smb.conf -p 1445 \
     --option='interfaces=127.0.0.1/30 ::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffc' \
     --option='case sensitive=yes' \
     > "$work/smbd.log" 2>&1 &

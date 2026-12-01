@@ -1,7 +1,7 @@
 # 待确认：Cygwin 3.4.10 的真实 SYSTEM 身份映射及 Samba 权限切换。
 # 歧义：Server 2022 探针不等于 Win7 实机验收；此处仍用完整构建环境研究。
 # 后续研究：合法管理员身份、最小运行闭包、Setup 原生 samba-win7 包。
-# 潜在优化：直接复用同批编译与依赖 Artifact，避免重复 Waf 构建。
+# 潜在优化：直接复用同批编译 Artifact；过期的依赖和离线仓库按原流程重新组装，避免重复 Waf 构建。
 # 风险：仅信任本仓库 main 已编译输入；身份实验仅临时 GitHub-hosted Runner，不发布。
 # 验证重点：独立 Setup 根、四工具启动、正式配置解析及实际 SID/UID。
 name: Samba managed deployment research
