@@ -1,0 +1,162 @@
+# Review already collected Setup source candidates and actual licence notices.
+# No GCC/toolchain acquisition, rebuild, target-machine change, or release.
+# Candidate RPM release correspondence and relinking obligations remain explicit.
+name: Review required Setup licence materials
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-setup-notice-review.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Recover verified source candidates and extract notices
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/notice-review"
+          mkdir -p "$work/candidates" "$work/notices" "$work/extracted"
+          cd "$work"
+          hash=3d172d019f622f212868d8047eb23c3c1979910346aa84714ba4a8f1bff88a5d
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15471012850" |
+            jq -e --arg digest "sha256:$hash" '.name=="setup-required-library-materials" and .expired==false and .digest==$digest and .workflow_run.id==46618371515' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15471012850/zip" > input.zip
+          printf '%s  input.zip\n' "$hash" | sha256sum -c -
+          unzip -q input.zip -d candidates
+          (cd candidates/sources; sha256sum -c ../SHA256SUMS)
+          if ! command -v rpm2cpio >/dev/null || ! command -v cpio >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends rpm2cpio cpio
+          fi
+          for rpm in candidates/sources/*.src.rpm; do
+            name=$(basename "$rpm" .src.rpm)
+            mkdir "extracted/$name"
+            rpm2cpio "$rpm" | (cd "extracted/$name"; cpio --extract --make-directories --no-absolute-filenames --quiet)
+          done
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import re
+          import tarfile
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          root = Path("notices")
+          notice_name = re.compile(r"^(COPYING|COPYRIGHT|LICENSE|LICENCE|NOTICE)(?:[._-].*|[0-9]+)?$", re.I)
+          manifest = []
+          def retain(component, archive, name, content):
+              if not content or len(content) > 2 * 1024 * 1024:
+                  return
+              try:
+                  content.decode("utf-8")
+              except UnicodeDecodeError:
+                  if b"\0" in content:
+                      return
+              digest = hashlib.sha256(content).hexdigest()
+              folder = root / component
+              folder.mkdir(exist_ok=True)
+              out = folder / (digest[:16] + "-" + PurePosixPath(name).name)
+              out.write_bytes(content)
+              manifest.append({"component": component, "archive": archive, "member": name,
+                               "sha256": digest, "notice": str(out)})
+          def inspect(component, archive):
+              if tarfile.is_tarfile(archive):
+                  with tarfile.open(archive) as tar:
+                      for member in tar:
+                          if member.isfile() and notice_name.fullmatch(PurePosixPath(member.name).name) and 0 < member.size <= 2*1024*1024:
+                              with tar.extractfile(member) as stream:
+                                  retain(component, archive.name, member.name, stream.read())
+              elif zipfile.is_zipfile(archive):
+                  with zipfile.ZipFile(archive) as z:
+                      for member in z.infolist():
+                          if not member.is_dir() and notice_name.fullmatch(PurePosixPath(member.filename).name) and 0 < member.file_size <= 2*1024*1024:
+                              retain(component, archive.name, member.filename, z.read(member))
+          for directory in sorted(Path("extracted").iterdir()):
+              for file in sorted(directory.rglob("*")):
+                  if not file.is_file() or file.is_symlink():
+                      continue
+                  if file.suffix == ".spec" or notice_name.fullmatch(file.name):
+                      retain(directory.name, "SRPM", file.name, file.read_bytes())
+                  elif ".tar" in file.name or file.suffix == ".zip":
+                      inspect(directory.name, file)
+          for archive in sorted(Path("candidates/sources").glob("*.tar.gz")):
+              inspect(archive.name.removesuffix(".tar.gz"), archive)
+          if not manifest:
+              raise RuntimeError("No licence or recipe materials extracted")
+          Path("notice-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          for component in sorted({entry["component"] for entry in manifest}):
+              print(component, sum(entry["component"] == component for entry in manifest), "notices/recipes")
+          PY
+      - name: Resolve actual versions from signed Setup version-return data
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/notice-review"
+          export GNUPGHOME="$RUNNER_TEMP/notice-review-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          curl -fsSL --retry 2 --max-time 60 https://cygwin.com/key/pubring.asc -o cygwin.asc
+          gpg --batch --import cygwin.asc
+          for name in setup-2.941-uncompressed.x86_64.exe setup-2.941-uncompressed.x86_64.exe.sig; do
+            curl -fsSL --retry 2 --max-time 60 "https://cygwin.com/setup/$name" -o "$name"
+          done
+          gpg --batch --status-fd 1 --verify setup-2.941-uncompressed.x86_64.exe.sig setup-2.941-uncompressed.x86_64.exe > setup-signature.txt
+          grep -E '^\[GNUPG:\] VALIDSIG .*56405CF6FCC81574682A5D561A698DE9E2E56300( |$)' setup-signature.txt
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import struct
+          from pathlib import Path
+          data = Path("setup-2.941-uncompressed.x86_64.exe").read_bytes()
+          pe, = struct.unpack_from("<I", data, 0x3c)
+          assert data[pe:pe+4] == b"PE\0\0"
+          count, = struct.unpack_from("<H", data, pe+6)
+          opt_size, = struct.unpack_from("<H", data, pe+20)
+          opt = pe+24
+          assert struct.unpack_from("<H", data, opt)[0] == 0x20b
+          base, = struct.unpack_from("<Q", data, opt+24)
+          sections = []
+          for i in range(count):
+              off = opt+opt_size+40*i
+              virtual_size, rva, raw_size, raw = struct.unpack_from("<IIII", data, off+8)
+              sections.append((rva, raw_size, raw))
+          def offset(va):
+              rva = va-base
+              for start, size, raw in sections:
+                  if start <= rva < start+size:
+                      return raw+rva-start
+              raise ValueError(f"Unmapped address: {va:#x}")
+          # Address evidence comes from named version functions in Run 46611028111.
+          # Resolve the returned data rather than guessing from unrelated strings.
+          addresses = {"bzip2": 0x14038f0c0, "zstd": 0x140387cf0,
+                       "xz": 0x14038a960, "zlib": 0x140393940,
+                       "libgcrypt": 0x14034f8e3, "libgpg-error": 0x140383e20}
+          versions = {}
+          for name, addr in addresses.items():
+              start = offset(addr)
+              value = data[start:start+256].split(b"\0",1)[0].decode("ascii", errors="replace")
+              versions[name] = {"address": hex(addr), "value": value}
+              print(name, repr(value))
+          Path("linked-versions.json").write_text(json.dumps({
+              "status": "version evidence only; not exact RPM release",
+              "signed_executable_sha256": hashlib.sha256(data).hexdigest(),
+              "symbol_evidence_run": 46611028111, "versions": versions}, indent=2)+"\n")
+          PY
+      - uses: actions/upload-artifact@main
+        if: always()
+        with:
+          name: setup-required-notice-review
+          path: |
+            ${{ runner.temp }}/notice-review/notices/
+            ${{ runner.temp }}/notice-review/notice-manifest.json
+            ${{ runner.temp }}/notice-review/linked-versions.json
+            ${{ runner.temp }}/notice-review/setup-signature.txt
+          retention-days: 7
+          if-no-files-found: error
