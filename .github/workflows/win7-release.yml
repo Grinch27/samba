@@ -99,8 +99,28 @@ jobs:
             printf '%s  %s\n' "$archive_hash" "$kind.outer.zip" | sha256sum -c -
             unzip -tq "$kind.outer.zip" >/dev/null
             mkdir "$kind"
-            unzip -q "$kind.outer.zip" -d "$kind"
-            test -f "$kind/$filename"
+            # Extract only the exact, unique top-level regular file, never side entries.
+            python3 - "$kind.outer.zip" "$filename" "$kind/$filename" <<'PY'
+          import shutil
+          import stat
+          import sys
+          import zipfile
+
+          archive, filename, destination = sys.argv[1:]
+          with zipfile.ZipFile(archive) as outer:
+              matches = [info for info in outer.infolist() if info.filename == filename]
+              if len(matches) != 1:
+                  raise SystemExit('BLOCKED: expected exactly one top-level formal ZIP')
+              info = matches[0]
+              mode = stat.S_IFMT(info.external_attr >> 16)
+              # Reject directory, volume-label and reparse-point DOS attributes too.
+              if (info.orig_filename != filename or info.is_dir()
+                      or mode not in (0, stat.S_IFREG)
+                      or info.external_attr & 0x418):
+                  raise SystemExit('BLOCKED: formal ZIP entry is not a regular file')
+              with outer.open(info) as source, open(destination, 'xb') as output:
+                  shutil.copyfileobj(source, output, length=1024 * 1024)
+          PY
             printf '%s  %s\n' "$zip_hash" "$kind/$filename" | sha256sum -c -
             unzip -tq "$kind/$filename" >/dev/null
           }
