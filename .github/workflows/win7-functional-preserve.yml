@@ -1,0 +1,69 @@
+# Preserve exact already accepted bytes in the existing Draft. No deletion,
+# new release, public publication, recompilation or repeated functional test.
+name: Preserve accepted installation ZIP in draft
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-functional-preserve.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: samba-release-4.25.1
+  cancel-in-progress: false
+jobs:
+  preserve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify fixed functional artifact and retain only final installation ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          [[ "$repo" == Grinch27/samba ]]
+          run=46620210703
+          artifact=15472461824
+          release=464396287
+          outer=dd9eccafa9cf71b7d308b85bae25f7512277960c697b47645772d93732efd28d
+          inner=e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499
+          file=samba-4.25.1-win7-x64.zip
+          cd "$RUNNER_TEMP"
+          repo_id=$(gh api "repos/$repo" --jq .id)
+          gh api "repos/$repo/actions/runs/$run" |
+            jq -e '.head_sha=="4dfe75041d35a96a200339d7588881c1185c339e" and .head_branch=="main" and .head_repository.id==.repository.id and .path==".github/workflows/win7-functional-evidence.yml" and .conclusion=="success"' >/dev/null
+          gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" |
+            jq -e 'any(.jobs[]; .name=="acceptance" and .conclusion=="success")' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$artifact" |
+            jq -e --arg hash "sha256:$outer" --argjson run "$run" --argjson repo "$repo_id" '.name=="samba-win7-functional-accepted" and .expired==false and .digest==$hash and .workflow_run.id==$run and .workflow_run.repository_id==$repo and .workflow_run.head_repository_id==$repo and .workflow_run.head_branch=="main"' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$artifact/zip" > accepted.zip
+          printf '%s  accepted.zip\n' "$outer" | sha256sum -c -
+          unzip -p accepted.zip functional-evidence.json > functional-evidence.json
+          jq -e --arg zip "$inner" '.status=="functional-acceptance-pass" and .zip_sha256==$zip and .native_manager_pass and .native_whitelist_pass and .container_tcp445_dual_stack_pass and .anonymous_denied and .native_run_id==46617124376 and .container_run_id==46619282804' functional-evidence.json >/dev/null
+          unzip -p accepted.zip samba-4.25.1-win7-x64-candidate.zip > "$file"
+          printf '%s  %s\n' "$inner" "$file" | sha256sum -c -
+          function draft() {
+            gh api "repos/$repo/releases/$release" > release.json
+            jq -e '.id==464396287 and .draft and .prerelease and .tag_name=="4.25.1" and .name=="4.25.1"' release.json >/dev/null
+          }
+          draft
+          count=$(jq --arg name "$file" '[.assets[]|select(.name==$name)]|length' release.json)
+          if [[ "$count" == 0 ]]; then
+            curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" \
+              "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json
+          elif [[ "$count" != 1 ]]; then exit 1; fi
+          draft
+          size=$(stat -c %s "$file")
+          asset=$(jq -er --arg name "$file" --arg digest "sha256:$inner" --argjson size "$size" '.assets[]|select(.name==$name and .digest==$digest and .size==$size and .state=="uploaded")|.id' release.json)
+          gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > installed.verify.zip
+          printf '%s  installed.verify.zip\n' "$inner" | sha256sum -c -
+          draft
+          echo "Exact accepted ZIP frozen in existing draft: asset $asset; no deletion or publication"
