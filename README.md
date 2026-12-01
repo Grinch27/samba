@@ -4,6 +4,99 @@
 
 目标是在 Windows 7 上运行 Samba 独立文件服务器 `smbd.exe`，将 Win7 本机目录共享给局域网客户端。以 Samba 4.25.1 和 Win7 SP1 x64 为首轮研究基线，借鉴 Notepad++ 固定构建输入、检查 Windows 产物并单独验证运行的做法。
 
+## 项目架构与执行路径
+
+以下为仓库实际工作流及运行边界（核验基线 [`e82976d`](https://github.com/Grinch27/samba/tree/e82976db11a2463495d777ac83dfad5474b697ba)，2026-12-01 UTC）。本仓库维护构建、兼容补丁、部署与验证代码；Samba 本体从上游按稳定版本及提交取得。文中的成功或失败仅指对应 CI 研究结果，不代表 Win7 实机验收。
+
+### 构建与产物来源
+
+```mermaid
+flowchart TB
+    R("runner-image：解析 Ubuntu Runner")
+    subgraph INPUT[Ubuntu]
+        S("resolve-samba-stable：版本与 commit")
+        D("prepare-cygwin-dependencies：固定归档与校验")
+    end
+    U("Samba 官方稳定版") -->|版本与源码| S
+    H("Cygwin 历史索引 / packages.tsv / Parse-Yapp") -->|依赖| D
+    R --> S
+    R --> D
+    subgraph BUILD[Windows 构建]
+        W("Cygwin 3.4.10：补丁、Waf、四程序")
+        P("package-smbd.py / runtime-packages.py")
+        W -->|EXE 与 DLL| P
+    end
+    S -->|固定源码| W
+    D -->|构建输入 Artifact：1 天| W
+    S -->|同版本| L("Linux SMB 签名与访问控制对照")
+    R --> L
+    P -->|manifest、哈希、运行包归属| A("samba-win7-compiled-inputs：7 天")
+    classDef stage stroke:#7690aa,stroke-width:1px
+    classDef artifact stroke:#649b87,stroke-width:1.5px
+    class W,P,S,D,L stage
+    class A artifact
+```
+
+入口与依据：[legacy smbd 工作流](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/.github/workflows/win7-cygwin-legacy-smbd.yml#L32-L243)、[依赖准备](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/.github/workflows/prepare-cygwin-dependencies.yml)、[Waf 构建入口](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/research/probe-cygwin-smbd.sh)。编译目标是 `smbd`、`testparm`、`smbpasswd`、`smbcontrol`；Linux 对照独立于 Windows 部署。历史编译输入见 [Run 45965674410](https://github.com/Grinch27/samba/actions/runs/45965674410)，该 Run 的旧便携账户验收失败，但编译与输入保存步骤成功。
+
+### 管理式离线部署与研究门禁
+
+```mermaid
+flowchart TB
+    A("compiled-inputs / 固定依赖") --> S("select：选择已有编译 Run")
+    S -->|依赖已过期时| D("prepare-cygwin-dependencies：刷新固定输入")
+    subgraph DEPLOY[并行部署研究]
+        M("managed：独立研究根、SYSTEM / NTFS 探针")
+        C("runtime-closure：索引与依赖闭包")
+        O("offline-repository：原生包与索引")
+        C --> O
+    end
+    S --> M
+    S --> C
+    D --> M
+    D --> C
+    F("deployment/smb.conf 与 smbusers") --> M
+    F --> O
+    O -->|samba-offline-repository-candidate：1 天| I("minimal-install：干净根 Setup 安装")
+    I -->|成功 Run 的候选来源| T("独立 SMB 协议研究")
+    M -.->|身份研究证据| G("后续正式交付门禁")
+    T -.->|协议与安全证据| G
+    G -.-> Z("正式离线 ZIP / 对应源码 / Pre-release：未完成")
+    classDef stage stroke:#7690aa,stroke-width:1px
+    classDef artifact stroke:#649b87,stroke-width:1.5px
+    classDef pending stroke:#b58c57,stroke-dasharray:4 3
+    class M,C,O,I,T stage
+    class A artifact
+    class G,Z pending
+```
+
+依据：[管理式部署工作流](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/.github/workflows/win7-managed-deployment-research.yml)、[原生仓库生成与安装核验](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/research/cygwin-legacy/offline-repository.py#L108-L193)、[协议研究入口](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/.github/workflows/win7-smb-protocol-research.yml)。实线表示实际输入或执行路径，虚线表示后续验收依赖而非现有自动发布流程。[Run 46335697162](https://github.com/Grinch27/samba/actions/runs/46335697162) 已通过独立 Setup 安装（83 个包，无 Python 包）和本地身份实验；不代表候选 Artifact 始终可下载。正式 Setup 版本锁定、安装/卸载入口及对应源码仍待完成。
+
+### SMB 运行时身份与访问控制
+
+```mermaid
+flowchart TB
+    C("客户端：root / SMB 2.1–3.1.1") -->|签名、NTLMv2、白名单| S("smbd：独立文件服务")
+    F("smb.conf / smbusers") -->|配置与用户名映射| S
+    subgraph ID[身份初始化]
+        Y("真实 Windows SYSTEM SID") -->|UID/GID 0| P("smbpasswd -L：初始化本地 tdbsam")
+    end
+    P -->|private/passdb.tdb| S
+    S -->|认证与 Tree Connect| A("受限 smbshare：非特权 SID / UID")
+    A -->|会话权限| V("Samba VFS：POSIX ACL 转换与父目录检查")
+    N("NTFS ACL / Cygwin 文件系统") -->|权限信息| V
+    V -->|授权后文件操作| B("共享 /smb：目标 C:/Samba/smb")
+    V -.->|最新 CREATE 拒绝| E("NT_STATUS_ACCESS_DENIED")
+    classDef stage stroke:#7690aa,stroke-width:1px
+    classDef storage stroke:#649b87,stroke-width:1.5px
+    classDef blocked stroke:#bd7272,stroke-width:2px
+    class S,P,A,V stage
+    class N,B storage
+    class E blocked
+```
+
+依据：[统一配置](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/deployment/smb.conf)、[账户映射](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/deployment/smbusers)、[协议探针](https://github.com/Grinch27/samba/blob/e82976db11a2463495d777ac83dfad5474b697ba/research/cygwin-legacy/smb-protocol-probe.ps1)、[最新协议 Job 141584734263](https://github.com/Grinch27/samba/actions/runs/46338627061/job/141584734263)。默认正式配置只允许双栈回环、TCP 445；Runner 探针使用 TCP 1445 及显式回环接口。最新日志确认 SMB 2.1 签名认证与 Tree Connect 成功，但父目录权限检查拒绝 CREATE；SMB 3.1.1、完整文件操作和 Win7 实机仍待验证。当前编译配置禁用 ACL 支持，是否导致命名 ACL 丢失尚待对照实验。SYSTEM 及临时账户实验只用于 Runner 研究，不是已实现的正式安装入口。
+
 ## 当前结果
 
 | 验证 | 状态 |
