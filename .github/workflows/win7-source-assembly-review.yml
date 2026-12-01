@@ -69,7 +69,14 @@ jobs:
           rpm --dbpath "$db" --import "$evidence/fedora-43.asc"
           old="$work/materials/setup-linked/candidates/sources/mingw-libgnurx-2.5.1-38.fc42.src.rpm"
           new="$work/mingw-libgnurx-2.5.1-39.fc43.src.rpm"
-          curl -fsSL --retry 2 --max-time 90 "https://ap.edge.kernel.org/fedora/releases/43/Everything/source/tree/Packages/m/$(basename "$new")" -o "$new"
+          for base in https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/source/tree/Packages/m https://ftp.upjs.sk/pub/fedora/linux/releases/43/Everything/source/tree/Packages/m; do
+            if curl -fsSL --retry 1 --max-time 90 "$base/$(basename "$new")" -o "$new.partial"; then
+              mv "$new.partial" "$new"
+              printf '%s\n' "$base/$(basename "$new")" > "$evidence/fc43-source-url.txt"
+              break
+            fi
+          done
+          test -s "$new"
           rpm --dbpath "$db" -Kv "$new" | tee "$evidence/fc43-signature.txt"
           grep -Ei 'Signature.*(31645531|829b606631645531).*: OK' "$evidence/fc43-signature.txt"
           rpm --dbpath "$db" -qp --qf '%{NAME}-%{VERSION}-%{RELEASE} %{SOURCEPACKAGE}\n%{LICENSE}\n' "$new" | tee "$evidence/fc43-metadata.txt"
