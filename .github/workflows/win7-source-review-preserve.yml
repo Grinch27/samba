@@ -40,13 +40,14 @@ jobs:
           gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" |
             jq -e 'any(.jobs[]; .name == "sources" and .conclusion == "success")' >/dev/null
           function draft() {
-            gh api "repos/$repo/releases/$release" > release.json
+            gh api "repos/$repo/releases/$release" > release.json || { echo "BLOCKED: could not read current Draft" >&2; exit 1; }
             jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
           }
           function verify_bytes() {
             [[ "$(stat -c %s "$1")" == "$size" ]]
             printf '%s  %s\n' "$expected" "$1" | sha256sum -c -
           }
+          upload_rc=0
           draft
           count=$(jq --arg name "$file" '[.assets[] | select(.name == $name)] | length' release.json)
           if [[ "$count" == 0 ]]; then
@@ -58,13 +59,13 @@ jobs:
             draft
             count=$(jq --arg name "$file" '[.assets[] | select(.name == $name)] | length' release.json)
             if [[ "$count" == 0 ]]; then
-              # Never retry a failed POST blindly; a subsequent dispatch checks the Draft first.
-              curl --fail-with-body --silent --show-error --request POST \
+              # Single POST; reconcile the response with the existing Draft read-back.
+              curl -q --retry 0 --fail-with-body --silent --show-error --request POST \
                 --header "Authorization: Bearer $GH_TOKEN" \
                 --header 'Content-Type: application/octet-stream' \
                 --data-binary "@$file" \
-                "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json
-              jq -e --arg name "$file" '.name == $name and .state == "uploaded"' uploaded.json >/dev/null
+                "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json || upload_rc=$?
+              echo "Upload POST exit status: $upload_rc; checking Draft without retry"
             elif [[ "$count" != 1 ]]; then
               echo 'BLOCKED: multiple matching assets; no replacement or deletion' >&2
               exit 1
@@ -74,10 +75,17 @@ jobs:
             exit 1
           fi
           draft
-          # A same-name asset must be identical; any mismatch or incomplete upload stops.
-          asset=$(jq -er --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '.assets[] | select(.name == $name and .digest == $digest and .size == $size and .state == "uploaded") | .id' release.json)
+          # A same-name asset must be unique and identical; never replace an incomplete upload.
+          asset=$(jq -er --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '
+            [.assets[] | select(.name == $name)] | select(length == 1) | .[0] |
+            select(.digest == $digest and .size == $size and .state == "uploaded" and
+              (.id | type == "number") and .id > 0 and (.id | floor) == .id) | .id
+          ' release.json) || { echo "BLOCKED: missing or conflicting review asset: $file" >&2; exit 1; }
           gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > source-review.verify.zip
           verify_bytes source-review.verify.zip
           draft
           jq -e --argjson id "$asset" --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '([.assets[] | select(.name == $name)] | length) == 1 and any(.assets[]; .id == $id and .name == $name and .digest == $digest and .size == $size and .state == "uploaded")' release.json >/dev/null
+          if [[ "$upload_rc" != 0 ]]; then
+            echo "Upload recovered by verified Draft asset $asset (POST exit $upload_rc)"
+          fi
           echo "Source review draft preservation PASS: asset $asset; review only, no licence approval or publication"
