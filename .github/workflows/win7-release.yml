@@ -145,6 +145,23 @@ jobs:
             rm -- "$file.verify"
           done
           echo 'Final asset upload and download verification PASS'
+          # Reject any unexpected attachment BEFORE performing any deletion.
+          # Never publish an unknown research asset by accident. Allow retries
+          # with a subset of previously approved deletions already completed.
+          draft
+          jq -e '
+            all(.assets[];
+              (.name=="samba-4.25.1-win7-x64.zip" and .id==816768490) or
+              .name=="samba-4.25.1-corresponding-source.zip" or
+              .name=="RELEASE-EVIDENCE.json" or
+              .name=="LICENSE-REVIEW.md" or .name=="SHA256SUMS" or
+              (.id==816219839 and .name=="research-provenance.json" and .digest=="sha256:ebb6b8435047e1c94240df7fc0e5c91d61d85b9d8deb3174783248b4c1aad517") or
+              (.id==816219598 and .name=="research-samba-win7-compiled-inputs-run-45965674410.zip" and .digest=="sha256:86142ca73847f20b4f7670f8d518b6a18346ea36ad80e50edc44fe585b68437a") or
+              (.id==816219716 and .name=="research-samba-offline-repository-candidate-run-46593820425.zip" and .digest=="sha256:eced17c3953e024bb7e3b8a5e6bf14cf30772657f29a046a6054c9eadd6fd083") or
+              (.id==816219894 and .name=="research-SHA256SUMS.txt" and .digest=="sha256:1430791f62f7d5a403a310b4c193ccd1969edaf6eaef3ad43543b4c1f320ac96") or
+              (.id==816424924 and .name=="research-samba-corresponding-source-run-46598604089.zip" and .digest=="sha256:ab565b88fd198f9ff40aed63951d2bc9912e3126b3e3fd7f9048c350eea3a810")
+            )
+          ' release.json >/dev/null
           # This operation requires the explicit manual approval input above.
           for entry in \
             '816219839:research-provenance.json' \
