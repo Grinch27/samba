@@ -56,7 +56,73 @@ jobs:
               if ($meta.conclusion -eq 'success' -and $meta.path -eq '.github/workflows/win7-managed-deployment-research.yml') { $run = [string]$id; break }
             }
           }
-          if ($run -notmatch '^\d+$') { throw 'No verified candidate run available' }
+          if (-not $run) { $run = '46593820425' }
+          if ($run -notmatch '^\d+ { throw 'No verified candidate run available' }
+          $raw = gh api "repos/$repo/actions/runs/$run"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve selected run' }
+          $meta = $raw | ConvertFrom-Json
+          if ($meta.head_branch -ne 'main' -or $meta.head_repository.id -ne $meta.repository.id -or $meta.path -ne '.github/workflows/win7-managed-deployment-research.yml' -or $meta.conclusion -ne 'success') { throw 'Unexpected candidate provenance' }
+          $raw = gh api "repos/$repo/actions/runs/$run/jobs?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve selected run jobs' }
+          if (-not (($raw | ConvertFrom-Json).jobs | Where-Object { $_.name -eq 'minimal-install' -and $_.conclusion -eq 'success' })) { throw 'Candidate has not passed minimal Setup installation' }
+          "run_id=$run" >> $env:GITHUB_OUTPUT
+          "draft=$(([string]($run -eq '46593820425')).ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Write-Host "Using verified offline repository from Run $run"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Prepare host-only SMB protocol client
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check smbprotocol==1.17.0
+          exit $LASTEXITCODE
+      - name: Restore verified offline repository from Draft
+        if: ${{ steps.source.outputs.draft == 'true' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python research/cygwin-legacy/restore-draft.py offline (Join-Path $env:RUNNER_TEMP 'offline-candidate')
+      - name: Download validated candidate
+        if: ${{ steps.source.outputs.draft != 'true' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: samba-offline-repository-candidate
+          path: ${{ runner.temp }}/offline-candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id }}
+      - name: Install original native package in a fresh root
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'offline-candidate'
+          $root = Join-Path $env:RUNNER_TEMP 'SambaProtocol'
+          $setup = Join-Path $bundle 'setup-x86_64.exe'
+          $repo = Join-Path $bundle 'repository'
+          $arguments = @('--quiet-mode', '--verbose', '--local-install', '--no-admin', '--no-verify', '--no-shortcuts', '--no-desktop', '--root', ('"{0}"' -f $root), '--local-package-dir', ('"{0}"' -f $repo), '--packages', 'samba-win7')
+          $process = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru -NoNewWindow
+          if ($process.ExitCode -ne 0) { throw "Setup install failed: $($process.ExitCode)" }
+          python research/cygwin-legacy/offline-repository.py verify-install --root $root --lock (Join-Path $bundle 'runtime-lock.json')
+          exit $LASTEXITCODE
+      - name: Verify actual minimal runtime SMB2.1 and SMB3.1.1
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          & research/cygwin-legacy/smb-protocol-probe.ps1 -Root (Join-Path $env:RUNNER_TEMP 'SambaProtocol') -Report (Join-Path $env:RUNNER_TEMP 'smb-protocol.txt') -Python $python
+      - name: Save non-secret protocol diagnostics
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: samba-minimal-protocol-evidence
+          path: |
+            ${{ runner.temp }}/smb-protocol.txt
+            ${{ runner.temp }}/SambaProtocol/var/log/setup.log*
+            ${{ runner.temp }}/SambaProtocol/var/log/samba/*.log
+          if-no-files-found: warn
+          retention-days: 7
+) { throw 'No verified candidate run available' }
           $raw = gh api "repos/$repo/actions/runs/$run"
           if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve selected run' }
           $meta = $raw | ConvertFrom-Json

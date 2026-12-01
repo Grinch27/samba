@@ -47,6 +47,7 @@ jobs:
       run_id: ${{ steps.source.outputs.run_id }}
       source_ref: ${{ steps.source.outputs.source_ref }}
       refresh: ${{ steps.source.outputs.refresh }}
+      draft: ${{ steps.source.outputs.draft }}
     steps:
       - name: Select existing compiled inputs
         id: source
@@ -60,14 +61,22 @@ jobs:
           run="$SOURCE_RUN"
           if [[ -z "$run" ]]; then
             run=$(gh api "repos/$repo/actions/artifacts?name=samba-win7-compiled-inputs&per_page=100" |
-              jq -er '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.repository_id == .workflow_run.head_repository_id)] | sort_by(.created_at) | last | .workflow_run.id')
+              jq -er '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.repository_id == .workflow_run.head_repository_id)] | sort_by(.created_at) | last | .workflow_run.id // 45965674410')
           fi
           [[ "$run" =~ ^[0-9]+$ ]]
           meta=$(gh api "repos/$repo/actions/runs/$run")
           source_ref=$(jq -er 'select(.head_branch == "main" and .head_repository.id == .repository.id and (.path | startswith(".github/workflows/win7-cygwin-legacy-smbd.yml"))) | .head_sha' <<< "$meta")
           [[ "$source_ref" =~ ^[0-9a-f]{40}$ ]]
           artifacts=$(gh api "repos/$repo/actions/runs/$run/artifacts")
-          jq -e 'any(.artifacts[]; .name == "samba-win7-compiled-inputs" and .expired == false)' <<< "$artifacts" >/dev/null
+          draft=false
+          # Force the verified fixed 4.25.1 draft for this source Run, exercising recovery before expiry.
+          if [[ "$run" == 45965674410 ]]; then
+            gh api "repos/$repo/releases/464396287" | jq -e '.draft and .tag_name == "4.25.1" and any(.assets[]; .id == 816219598 and .digest == "sha256:86142ca73847f20b4f7670f8d518b6a18346ea36ad80e50edc44fe585b68437a")' >/dev/null
+            draft=true
+          else
+            jq -e 'any(.artifacts[]; .name == "samba-win7-compiled-inputs" and .expired == false)' <<< "$artifacts" >/dev/null
+          fi
+          printf 'draft=%s\n' "$draft" >> "$GITHUB_OUTPUT"
           refresh=true
           if jq -e 'any(.artifacts[]; .name == "cygwin-build-inputs" and .expired == false and (.expires_at | fromdateiso8601) > (now + 1200))' <<< "$artifacts" >/dev/null; then
             refresh=false
@@ -94,7 +103,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore verified 4.25.1 compiled inputs from Draft
+        if: ${{ needs.select.outputs.draft == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python research/cygwin-legacy/restore-draft.py compiled "$RUNNER_TEMP/compiled-samba"
       - name: Retrieve compiled provenance
+        if: ${{ needs.select.outputs.draft != 'true' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: samba-win7-compiled-inputs
@@ -229,7 +245,14 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
+      - name: Restore verified 4.25.1 compiled inputs from Draft
+        if: ${{ needs.select.outputs.draft == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python research/cygwin-legacy/restore-draft.py compiled "$RUNNER_TEMP/compiled-samba"
       - name: Retrieve compiled Samba
+        if: ${{ needs.select.outputs.draft != 'true' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: samba-win7-compiled-inputs
