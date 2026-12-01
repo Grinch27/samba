@@ -9,6 +9,7 @@ param(
     [string]$Root = 'C:\Samba',
     [string]$Bundle = '',
     [string]$SetupSha256 = '',
+    [string]$ManifestSha256 = '',
     [string]$ResearchPasswordFile = '',
     [int]$ResearchPort = 445
 )
@@ -153,6 +154,44 @@ function Set-SambaPassword {
     if (-not (Test-Path -LiteralPath (Join-Path $Root 'var\lib\samba\private\passdb.tdb'))) { throw 'Password database missing' }
     Write-Host 'Password operation PASS; service remains stopped'
 }
+function Assert-Bundle {
+    if (-not $Bundle -or $ManifestSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Verified bundle and expected manifest SHA-256 required' }
+    $base = [IO.Path]::GetFullPath($Bundle).TrimEnd('\')
+    if ($Root -eq $base -or $Root.StartsWith($base+'\',[StringComparison]::OrdinalIgnoreCase) -or $base.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Bundle and installation root must be independent' }
+    $manifest = Join-Path $base 'SHA256SUMS'
+    if ((Get-Item -LiteralPath $manifest -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Manifest reparse point refused' }
+    if ((Hash-File $manifest) -ne $ManifestSha256.ToLowerInvariant()) { throw 'Bundle manifest hash mismatch' }
+    $expected = @{}
+    foreach ($line in Get-Content -LiteralPath $manifest) {
+        if ($line -notmatch '^([a-fA-F0-9]{64})  ([A-Za-z0-9_.+@/-]+)$') { throw 'Invalid bundle manifest line' }
+        $hash = $matches[1].ToLowerInvariant()
+        $relative = $matches[2]
+        if ($relative.StartsWith('/') -or ($relative.Split('/') -contains '..') -or ($relative.Split('/') -contains '.')) { throw 'Unsafe bundle manifest path' }
+        if ($expected.ContainsKey($relative)) { throw 'Duplicate bundle manifest path' }
+        $expected[$relative] = $hash
+    }
+    foreach ($required in @('setup-x86_64.exe','runtime-lock.json','repository/x86_64/setup.ini')) {
+        if (-not $expected.ContainsKey($required)) { throw "Missing manifest entry: $required" }
+    }
+    $pending = New-Object Collections.Queue
+    $pending.Enqueue($base)
+    $seen = @{}
+    while ($pending.Count -gt 0) {
+        $directory = $pending.Dequeue()
+        if ((Get-Item -LiteralPath $directory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Bundle directory reparse point refused' }
+        foreach ($item in Get-ChildItem -LiteralPath $directory -Force) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Bundle reparse point refused' }
+            if ($item.PSIsContainer) { $pending.Enqueue($item.FullName); continue }
+            $relative = $item.FullName.Substring($base.Length+1).Replace('\','/')
+            if ($relative -eq 'SHA256SUMS') { continue }
+            if (-not $expected.ContainsKey($relative) -or (Hash-File $item.FullName) -ne $expected[$relative]) { throw "Unverified bundle file: $relative" }
+            $seen[$relative] = $true
+        }
+    }
+    if ($seen.Count -ne $expected.Count) { throw 'Bundle manifest file set mismatch' }
+    if ($SetupSha256 -notmatch '^[0-9a-fA-F]{64}$' -or $expected['setup-x86_64.exe'] -ne $SetupSha256.ToLowerInvariant()) { throw 'Setup SHA-256 mismatch' }
+    Write-Host 'Exact bundle manifest and archive hashes PASS'
+}
 function Invoke-Setup([bool]$Remove) {
     if (-not $Bundle -or $SetupSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Verified bundle and expected Setup SHA-256 required' }
     $setup = Join-Path $Bundle 'setup-x86_64.exe'
@@ -167,6 +206,7 @@ function Invoke-Setup([bool]$Remove) {
 switch ($Action) {
     'Install' {
         if (Test-Path -LiteralPath $Root) { throw 'Refusing existing root; upgrade is not implemented' }
+        Assert-Bundle
         New-Item -ItemType Directory -Path $Root | Out-Null
         Set-ProtectedDirectory $Root -ReadUsers
         Invoke-Setup $false
@@ -176,7 +216,7 @@ switch ($Action) {
         New-Item -ItemType Directory -Path $work | Out-Null
         Set-ProtectedDirectory $work
         foreach ($name in @('map.sh','service.sh')) {
-            $body = [IO.File]::ReadAllText((Join-Path $scriptDir $name)).Replace([string]([char]13+[string][char]10),[string][char]10)
+            $body = [IO.File]::ReadAllText((Join-Path $scriptDir $name)).Replace("`r`n","`n")
             [IO.File]::WriteAllText((Join-Path $work $name),$body,(New-Object Text.UTF8Encoding($false)))
         }
         [IO.File]::WriteAllText((Join-Path $work 'port'),[string]$ResearchPort+[char]10,(New-Object Text.UTF8Encoding($false)))
@@ -219,7 +259,7 @@ switch ($Action) {
     'Stop' { Assert-Root; Stop-Samba; Write-Host 'Stop PASS' }
     'Password' { Assert-Root; Assert-Service; Set-SambaPassword }
     'Uninstall' {
-        Assert-Root; Assert-Service
+        Assert-Root; Assert-Service; Assert-Bundle
         Stop-Samba
         Invoke-Checked $svc @('-R',$serviceName)
         Invoke-Setup $true
