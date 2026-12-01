@@ -79,8 +79,11 @@ jobs:
           git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$target" "$GITHUB_SHA"
           function verify_run() {
             local run="$1" sha="$2" workflow="$3" job="$4"
+            # Validate reviewed IDs even when publish no longer needs the temporary Artifact.
+            [[ "$repo_id" =~ ^[1-9][0-9]*$ && "$run" =~ ^[1-9][0-9]*$ ]] || { echo "BLOCKED: invalid repository or source Run ID" >&2; exit 1; }
+            jq -e '.source.artifact_id | type == "number" and . > 0 and floor == .' "$review" >/dev/null
             gh api "repos/$repo/actions/runs/$run" |
-              jq -e --arg sha "$sha" --arg path "$workflow" '.head_sha == $sha and .head_branch == "main" and .head_repository.id == .repository.id and .path == $path and .conclusion == "success"' >/dev/null
+              jq -e --argjson run "$run" --argjson repo "$repo_id" --arg sha "$sha" --arg path "$workflow" '.id == $run and .repository.id == $repo and .head_repository.id == $repo and .head_sha == $sha and .head_branch == "main" and .path == $path and .conclusion == "success"' >/dev/null
             gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" |
               jq -e --arg job "$job" 'any(.jobs[]; .name == $job and .conclusion == "success")' >/dev/null
           }
@@ -92,9 +95,10 @@ jobs:
             sha=$(jq -r ".$kind.head_sha" "$review")
             archive_hash=$(jq -r ".$kind.artifact_sha256" "$review")
             zip_hash=$(jq -r ".$kind.zip_sha256" "$review")
+            [[ "$artifact" =~ ^[1-9][0-9]*$ ]] || { echo "BLOCKED: invalid source Artifact ID" >&2; exit 1; }
             verify_run "$run" "$sha" "$workflow" "$job"
             gh api "repos/$repo/actions/artifacts/$artifact" |
-              jq -e --arg name "$artifact_name" --arg hash "sha256:$archive_hash" --argjson run "$run" --argjson repo "$repo_id" '.name == $name and .expired == false and .digest == $hash and .workflow_run.id == $run and .workflow_run.repository_id == $repo and .workflow_run.head_repository_id == $repo and .workflow_run.head_branch == "main"' >/dev/null
+              jq -e --argjson artifact "$artifact" --arg name "$artifact_name" --arg hash "sha256:$archive_hash" --argjson run "$run" --argjson repo "$repo_id" --arg sha "$sha" '.id == $artifact and .name == $name and .expired == false and .digest == $hash and .workflow_run.id == $run and .workflow_run.repository_id == $repo and .workflow_run.head_repository_id == $repo and .workflow_run.head_branch == "main" and .workflow_run.head_sha == $sha' >/dev/null
             gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$kind.outer.zip"
             printf '%s  %s\n' "$archive_hash" "$kind.outer.zip" | sha256sum -c -
             unzip -tq "$kind.outer.zip" >/dev/null
