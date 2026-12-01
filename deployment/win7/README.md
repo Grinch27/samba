@@ -1,20 +1,9 @@
 # Windows 7 managed deployment candidate
 
-Not yet a release package. Run from 64-bit Windows PowerShell as Administrator.
-Use a new dedicated local NTFS root whose parent is administrator-controlled.
-Install verifies the full offline repository manifest; Configure explicitly creates
-the two local accounts and registers a manual LocalSystem service. Configure
-prompts for the first Samba password and leaves the service stopped. The network
-login remains root, mapped to smbshare, never the privileged SYSTEM UID.
+Not yet a release package. Verify the outer ZIP against published SHA256SUMS before running it.
 
-The batch entry points delegate to manage.ps1. Install and uninstall require
--Bundle, -SetupSha256 and -ManifestSha256 from the verified release bundle.
-Use the same -Root for each command if customized. Default C:\Samba.
-Password leaves the service stopped; run start.cmd when ready.
-Uninstall removes the service and native Samba package, preserving share,
-configuration, password database and account SIDs. No recursive root deletion.
-TCP 445 conflicts are fail-closed; no native SMB or firewall modifications.
-Existing roots, upgrade and recovery from partial Configure remain unimplemented.
-The service wrapper translates only the default loopback interfaces for Cygwin;
-explicit LAN interface and whitelist acceptance is still required.
-Win7 real-machine validation remains open.
+Double-click deploy.cmd at the extracted bundle root. The launcher requests elevation and uses a process-local PowerShell execution policy only. Choose the install root (default C:\Samba), confirm local accounts and manual service creation, and set a Samba password. It installs, configures, and starts the service. If TCP 445 is occupied, it stops before installation, without changing Windows SMB services, drivers or firewall.
+
+The default network configuration is loopback only. LAN interface configuration and real Win7 validation remain open; do not assume remote access. Login root maps to the nonprivileged smbshare account.
+
+Individual commands remain in management/. Use the same -Root for customized installation. Install/uninstall require -Bundle, -SetupSha256 and -ManifestSha256. Password leaves the service stopped. Uninstall removes the service and native Samba package, preserving share, configuration, passdb and account SIDs. Existing roots, upgrade and recovery from partial Configure remain unimplemented.

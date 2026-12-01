@@ -1,5 +1,5 @@
 # Formal manager candidate integration, not a release gate by itself.
-# Disposable Windows only; authorized temporary native SMB service/driver stop and restore for TCP 445.
+# Disposable Windows only; no further native SMB driver changes after persistent STOP_PENDING.
 name: Samba Win7 managed installation acceptance
 on:
   push:
@@ -28,6 +28,7 @@ jobs:
           python3 research/cygwin-legacy/restore-draft.py offline "$RUNNER_TEMP/offline"
           mkdir "$RUNNER_TEMP/offline/management"
           cp deployment/win7/* "$RUNNER_TEMP/offline/management/"
+          mv "$RUNNER_TEMP/offline/management/deploy.cmd" "$RUNNER_TEMP/offline/deploy.cmd"
           cd "$RUNNER_TEMP/offline"
           find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's#  \./#  #' > "$RUNNER_TEMP/bundle-SHA256SUMS"
           cp "$RUNNER_TEMP/bundle-SHA256SUMS" SHA256SUMS
@@ -45,8 +46,7 @@ jobs:
           retention-days: 1
   install:
     needs: restore
-    # Alternative hosted image after Server 2022 srvnet stayed STOP_PENDING.
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@main
@@ -113,54 +113,14 @@ jobs:
             & python @args
             if ($LASTEXITCODE -ne 0) { throw 'SMB client failed' }
           }
-          $restoreNative = $false
-          $restoreDrivers = [System.Collections.Generic.List[string]]::new()
+          $tcp445Blocked = $false
           try {
-            # Fail before expensive installation if the native port cannot be freed.
-            # Only the explicitly authorized, disposable hosted VM is modified.
-            $occupied = @(Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue)
-            if ($occupied.Count -gt 0) {
-              if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Native SMB stop restricted to hosted runner' }
-              $occupied | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table
-              $native = Get-Service LanmanServer
-              if ($native.Status -ne 'Running' -or @($occupied | Where-Object {$_.OwningProcess -ne 4}).Count -gt 0) { throw 'Unrecognized port conflict' }
-              $sessions = @(Get-SmbSession -ErrorAction Stop)
-              if ($sessions.Count -gt 0) { throw 'Active native SMB sessions; refusing interruption' }
-              if (@($native.DependentServices | Where-Object {$_.Status -ne 'Stopped'}).Count -gt 0) { throw 'Active dependent services; refusing cascading stop' }
-              $restoreNative = $true
-              Stop-Service LanmanServer -ErrorAction Stop
-              (Get-Service LanmanServer).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
-              foreach ($name in @('srv2','srvnet')) {
-                if (-not (Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue)) { break }
-                $driver = Get-Service -Name $name
-                if ($driver.Status -eq 'Stopped') { continue }
-                if ($driver.Status -ne 'Running' -or -not $driver.CanStop) { throw "Driver $name not stoppable" }
-                if (@($driver.DependentServices | Where-Object {$_.Status -ne 'Stopped'}).Count -gt 0) { throw "Driver $name has active dependents" }
-                $restoreDrivers.Add($name)
-                & sc.exe stop $name
-                if ($LASTEXITCODE -ne 0) { throw "Driver $name stop failed ($LASTEXITCODE)" }
-                try {
-                  (Get-Service $name).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(90))
-                } catch {
-                  sc.exe query $name
-                  throw "Driver $name did not complete stopping; refusing further system changes"
-                }
-                Write-Host "Temporary native SMB driver stopped: $name"
-              }
-              if (Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue) {
-                Get-NetTCPConnection -LocalPort 445 -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table
-                throw 'Native listener persists after scoped service/driver stop'
-              }
-            }
-            Write-Host 'TCP 445 preflight available PASS'
             if ((Get-Service Samba -ErrorAction SilentlyContinue) -or (Get-LocalUser smbshare -ErrorAction SilentlyContinue) -or (Get-LocalUser smbguest -ErrorAction SilentlyContinue)) { throw 'Unexpected existing service/account' }
-            Manage 'Install'
+            $deploy = Join-Path $bundle 'management/deploy.ps1'
+            & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $deploy -Root $root -ResearchPort 1445 -ResearchPasswordFile $first
+            if ($LASTEXITCODE -ne 0) { throw 'One-click deployment failed' }
             & python research/cygwin-legacy/offline-repository.py verify-install --root $root --lock (Join-Path $bundle 'runtime-lock.json')
             if ($LASTEXITCODE -ne 0) { throw 'Setup installed set mismatch' }
-            if ((Get-Service Samba -ErrorAction SilentlyContinue) -or (Get-LocalUser smbshare -ErrorAction SilentlyContinue) -or (Get-LocalUser smbguest -ErrorAction SilentlyContinue)) { throw 'Install modified accounts or SCM' }
-            Manage 'Configure' $first
-            Assert-Stopped
-            Manage 'Start'
             Assert-Listeners
             Test-Client $first
             Manage 'Stop'
@@ -200,19 +160,27 @@ jobs:
                 Write-Host "Whitelist allowed $allowed / denied $rejected PASS"
               }
             } finally { [IO.File]::WriteAllBytes($config,$original) }
-            $port = 445
-            $env:SAMBA_TEST_PORT = '445'
-            [IO.File]::WriteAllText((Join-Path $root 'etc\samba\manager\port'),"445"+[char]10,[Text.UTF8Encoding]::new($false))
-            try {
-              Manage 'Start'
-              Assert-Listeners
-              Test-Client $second $first
-            } finally { Manage 'Stop' }
-            Assert-Stopped
-            Write-Host 'TCP 445 actual SMB acceptance PASS'
-            $port = 1445
-            $env:SAMBA_TEST_PORT = '1445'
-            [IO.File]::WriteAllText((Join-Path $root 'etc\samba\manager\port'),"1445"+[char]10,[Text.UTF8Encoding]::new($false))
+            # Stop repeating srvnet STOP_PENDING experiments. Keep the hard gate.
+            $occupied = @(Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue)
+            if ($occupied.Count -gt 0) {
+              $occupied | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table
+              $tcp445Blocked = $true
+              Write-Warning 'TCP 445 BLOCKED: use a test host with native SMB port free'
+            } else {
+              $port = 445
+              $env:SAMBA_TEST_PORT = '445'
+              [IO.File]::WriteAllText((Join-Path $root 'etc\samba\manager\port'),"445"+[char]10,[Text.UTF8Encoding]::new($false))
+              try {
+                Manage 'Start'
+                Assert-Listeners
+                Test-Client $second $first
+              } finally { Manage 'Stop' }
+              Assert-Stopped
+              Write-Host 'TCP 445 actual SMB acceptance PASS'
+              $port = 1445
+              $env:SAMBA_TEST_PORT = '1445'
+              [IO.File]::WriteAllText((Join-Path $root 'etc\samba\manager\port'),"1445"+[char]10,[Text.UTF8Encoding]::new($false))
+            }
             $sentinel = Join-Path $root 'smb\retained.txt'
             Set-Content -LiteralPath $sentinel -Value 'preserve on uninstall'
             $saved = @($sentinel,(Join-Path $root 'etc\samba\smb.conf'),(Join-Path $root 'var\lib\samba\private\passdb.tdb'))
@@ -226,8 +194,8 @@ jobs:
             if ((Get-Content (Join-Path $root 'etc\setup\installed.db')) -match '^samba-win7 ') { throw 'Native package still installed' }
             if (-not (Get-LocalUser smbshare) -or -not (Get-LocalUser smbguest)) { throw 'Account SID retention failed' }
             Write-Host 'Formal management actions and retention PASS'
+            if ($tcp445Blocked) { throw 'TCP 445 release gate remains blocked' }
           } finally {
-            try {
             if (Test-Path -LiteralPath $first) { Remove-Item -LiteralPath $first -Force }
             if (Test-Path -LiteralPath $second) { Remove-Item -LiteralPath $second -Force }
             if (Test-Path -LiteralPath (Join-Path $root 'etc\samba\manager\password.pending')) { Remove-Item -LiteralPath (Join-Path $root 'etc\samba\manager\password.pending') -Force }
@@ -239,32 +207,6 @@ jobs:
               Stop-Service Samba -ErrorAction SilentlyContinue
               $svc = Join-Path $root 'bin\cygrunsrv.exe'
               if (Test-Path $svc) { & $svc -R Samba }
-            }
-            } finally {
-              if ($restoreNative) {
-                $restoreDrivers.Reverse()
-                foreach ($name in $restoreDrivers) {
-                  $driver = Get-Service -Name $name
-                  if ($driver.Status -eq 'StopPending') {
-                    # Never start a driver still stopping (Win32 error 1056).
-                    try { $driver.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30)) }
-                    catch {
-                      sc.exe query $name
-                      throw "Restoration blocked by pending native driver $name; disposable VM will be discarded"
-                    }
-                  }
-                  $driver.Refresh()
-                  if ($driver.Status -eq 'Stopped') {
-                    & sc.exe start $name
-                    if ($LASTEXITCODE -ne 0) { throw "Native driver $name start failed ($LASTEXITCODE)" }
-                  }
-                  (Get-Service $name).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
-                  Write-Host "Native SMB driver restored: $name"
-                }
-                Start-Service LanmanServer -ErrorAction Stop
-                (Get-Service LanmanServer).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
-                Write-Host 'Native SMB service restored PASS'
-              }
             }
           }
       - name: Retain non-secret diagnostics
