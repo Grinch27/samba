@@ -53,7 +53,9 @@ jobs:
           if "Fedora MinGW 14.2.1-4.fc42" not in evidence:
               raise RuntimeError("Expected exact compiler identification missing")
           PY
-      - name: Download and verify exact Fedora MinGW GCC source RPM
+      - name: Reuse and verify exact Fedora MinGW GCC source RPM
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -77,20 +79,19 @@ jobs:
           rpm --dbpath "$db" --initdb
           rpm --dbpath "$db" --import fedora-42.asc
           file=mingw-gcc-14.2.1-4.fc42.src.rpm
-          relative="releases/42/Everything/source/tree/Packages/m/$file"
-          for base in https://archives.fedoraproject.org/pub/archive/fedora/linux https://mirrors.maine.edu/Fedora; do
-            if curl -fSL --retry 1 --max-time 180 "$base/$relative" -o "sources/$file.partial"; then
-              mv "sources/$file.partial" "sources/$file"
-              printf '%s\n' "$base/$relative" > source-url.txt
-              break
-            fi
-          done
+          expected=b5b3fe965a0579b04b9c19eca46f584bb4243a64ce97ff4921fe4158bc31bed5
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15468235537" |
+            jq -e --arg hash "sha256:$expected" '.name == "setup-fedora-source-research" and .expired == false and .digest == $hash and .workflow_run.id == 46610322680' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15468235537/zip" > rpm-input.zip
+          printf '%s  rpm-input.zip\n' "$expected" | sha256sum -c -
+          unzip -p rpm-input.zip "sources/$file" > "sources/$file"
+          unzip -p rpm-input.zip source-url.txt > source-url.txt
           test -s "sources/$file"
           rpm --dbpath "$db" -Kv "sources/$file" | tee rpm-signature.txt
           grep -Ei 'Signature.*(105ef944|c8ac4916105ef944).*: OK' rpm-signature.txt
-          rpm -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n%{LICENSE}\n' "sources/$file" | tee rpm-metadata.txt
-          grep -Eq '^mingw-gcc 14\.2\.1 4\.fc42 (src|nosrc)$' rpm-metadata.txt
-          rpm -qpl "sources/$file" > rpm-source-files.txt
+          rpm --dbpath "$db" -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH} %{SOURCEPACKAGE}\n%{LICENSE}\n' "sources/$file" | tee rpm-metadata.txt
+          grep -Eq '^mingw-gcc 14\.2\.1 4\.fc42 [^ ]+ 1$' rpm-metadata.txt
+          rpm --dbpath "$db" -qpl "sources/$file" > rpm-source-files.txt
           (cd sources; sha256sum "$file" > SHA256SUMS)
           echo 'Exact Fedora GCC source RPM verified; remaining link libraries still under review'
       - uses: actions/upload-artifact@main
