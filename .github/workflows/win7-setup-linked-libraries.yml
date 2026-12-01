@@ -1,0 +1,116 @@
+# Evidence collection only. Version strings and symbol presence do not prove an
+# exact Fedora package release; do not promote candidates to corresponding sources.
+name: Inspect Setup linked libraries and CRT source candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/win7-setup-linked-libraries.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify official executable and recover linked-library evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/setup-linked"
+          mkdir -p "$work/sources"
+          cd "$work"
+          export GNUPGHOME="$RUNNER_TEMP/setup-linked-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          curl -fsSL --retry 2 --max-time 60 https://cygwin.com/key/pubring.asc -o cygwin.asc
+          gpg --batch --import cygwin.asc
+          for f in setup-2.941-uncompressed.x86_64.exe setup-2.941-uncompressed.x86_64.exe.sig setup-2.941.x86_64.dbg; do
+            curl -fsSL --retry 2 --max-time 120 "https://cygwin.com/setup/$f" -o "$f"
+          done
+          gpg --batch --status-fd 1 --verify setup-2.941-uncompressed.x86_64.exe.sig setup-2.941-uncompressed.x86_64.exe > signature.txt
+          grep -E '^\[GNUPG:\] VALIDSIG .*56405CF6FCC81574682A5D561A698DE9E2E56300( |$)' signature.txt
+          objcopy --dump-section .gnu_debuglink=debug-link.bin setup-2.941-uncompressed.x86_64.exe inspected.exe
+          python3 - <<'PY'
+          import struct
+          import zlib
+          from pathlib import Path
+          link = Path("debug-link.bin").read_bytes()
+          end = link.index(b"\0")
+          expected, = struct.unpack_from("<I", link, (end + 4) & ~3)
+          assert zlib.crc32(Path("setup-2.941.x86_64.dbg").read_bytes()) == expected
+          print("Official debuglink association PASS")
+          PY
+          nm -n -C setup-2.941.x86_64.dbg > symbols.txt
+          strings -a setup-2.941-uncompressed.x86_64.exe > strings.txt
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          symbols = Path("symbols.txt").read_text(errors="replace").splitlines()
+          strings = Path("strings.txt").read_text(errors="replace").splitlines()
+          prefixes = {
+              "libgcrypt": r"\b(?:gcry_|_gcry_)",
+              "libgpg-error": r"\b(?:gpg_err_|gpgrt_|_gpgrt_)",
+              "libsolv": r"\b(?:solv_|solver_|pool_|repo_)",
+              "bzip2": r"\bBZ2_",
+              "xz": r"\blzma_",
+              "zlib": r"\b(?:inflate|deflate|zlibVersion)",
+              "zstd": r"\bZSTD_",
+              "libgnurx": r"\b(?:regcomp|regexec|regfree)",
+              "mingw-crt": r"\b(?:__mingw_|mingw_)",
+              "winpthreads": r"\bpthread_",
+          }
+          rows = []
+          for name, pattern in prefixes.items():
+              matches = [line for line in symbols if re.search(pattern, line)]
+              rows.append(f"{name}: {len(matches)} matching symbols")
+              rows.extend(matches[:8])
+          Path("linked-symbol-evidence.txt").write_text("\n".join(rows) + "\n")
+          version_patterns = (
+              r"(?i)(libgcrypt|libgpg-error|libsolv|bzip2|liblzma|zlib|zstd|libgnurx|mingw)[^\n]{0,80}[0-9]+\.[0-9]+",
+              r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?$",
+          )
+          selected = sorted({line for line in strings if len(line) <= 200 and any(re.search(p, line) for p in version_patterns)})
+          Path("version-string-evidence.txt").write_text("\n".join(selected) + "\n")
+          print(Path("linked-symbol-evidence.txt").read_text())
+          print("Version candidates (not exact package provenance):")
+          print(Path("version-string-evidence.txt").read_text())
+          PY
+      - name: Collect signed Fedora 42 CRT source candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/setup-linked"
+          fingerprint=B0F4950458F69E1150C6C5EDC8AC4916105EF944
+          curl -fsSL --retry 2 --max-time 60 https://raw.githubusercontent.com/rpm-software-management/distribution-gpg-keys/main/keys/fedora/RPM-GPG-KEY-fedora-42-primary -o fedora-42.asc
+          actual=$(gpg --batch --with-colons --show-keys fedora-42.asc | awk -F: '$1 == "fpr" {print $10; exit}')
+          test "$actual" = "$fingerprint"
+          db="$RUNNER_TEMP/setup-linked-rpmdb"
+          mkdir "$db"
+          rpm --dbpath "$db" --initdb
+          rpm --dbpath "$db" --import fedora-42.asc
+          file=mingw-crt-12.0.0-5.fc42.src.rpm
+          url="https://mirrors.maine.edu/Fedora/releases/42/Everything/source/tree/Packages/m/$file"
+          curl -fsSL --retry 2 --max-time 120 "$url" -o "sources/$file"
+          rpm --dbpath "$db" -Kv "sources/$file" | tee crt-signature.txt
+          grep -Ei 'Signature.*(105ef944|c8ac4916105ef944).*: OK' crt-signature.txt
+          rpm --dbpath "$db" -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH} %{SOURCEPACKAGE}\n%{LICENSE}\n' "sources/$file" | tee crt-metadata.txt
+          grep -Eq '^mingw-crt 12\.0\.0 5\.fc42 [^ ]+ 1$' crt-metadata.txt
+          rpm --dbpath "$db" -qpl "sources/$file" > crt-source-files.txt
+          printf '%s\n' "$url" > crt-source-url.txt
+          (cd sources; sha256sum "$file" > SHA256SUMS)
+          echo 'Verified CRT source candidate only; linked RPM release not yet established.'
+      - uses: actions/upload-artifact@main
+        if: always()
+        with:
+          name: setup-linked-libraries-research
+          path: |
+            ${{ runner.temp }}/setup-linked/*.txt
+            ${{ runner.temp }}/setup-linked/*.asc
+            ${{ runner.temp }}/setup-linked/sources/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
