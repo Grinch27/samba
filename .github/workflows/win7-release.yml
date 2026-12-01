@@ -1,13 +1,16 @@
 # Release only after evidence-based review of the exact tested ZIP and complete sources.
 # A missing/incomplete release review is a hard stop, never an automatic approval.
-# Authorized scope: existing version 4.25.1 draft only; exact five research assets.
+# Keep draft unless explicitly authorized in a subsequent user decision.
+# Only the five listed research assets may be removed after final asset verification.
 name: Publish accepted Samba 4.25.1 pre-release
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - deployment/release/4.25.1.json
+    inputs:
+      approval:
+        description: 'Explicit authorization to remove the five listed research assets and publish 4.25.1'
+        type: string
+        required: true
+        default: 'NOT_APPROVED'
 permissions:
   contents: read
   actions: read
@@ -16,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.approval == 'DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -132,7 +135,7 @@ jobs:
             rm -- "$file.verify"
           done
           echo 'Final asset upload and download verification PASS'
-          # Only the five previously authorized research assets may be removed.
+          # This operation requires the explicit manual approval input above.
           for entry in \
             '816219839:research-provenance.json' \
             '816219598:research-samba-win7-compiled-inputs-run-45965674410.zip' \
