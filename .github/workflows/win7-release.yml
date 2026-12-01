@@ -125,7 +125,13 @@ jobs:
           # Cache only exact Release assets whose bytes were verified in this run.
           jq -n '{name:"samba-4.25.1-win7-x64.zip",id:816768490,digest:"sha256:e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499",size:57472289,state:"uploaded"}' > verified-zip-assets.jsonl
           release=464396287
-          gh api "repos/$repo/git/matching-refs/tags/4.25.1" | jq -e 'all(.[]; .ref != "refs/tags/4.25.1")' >/dev/null
+          function require_absent_release_tag() {
+            gh api "repos/$repo/git/matching-refs/tags/4.25.1" | jq -e 'type == "array" and all(.[]; .ref != "refs/tags/4.25.1")' >/dev/null || {
+              echo "BLOCKED: release tag already exists or could not be checked" >&2
+              exit 1
+            }
+          }
+          require_absent_release_tag
           function draft() {
             gh api "repos/$repo/releases/$release" > release.json
             jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
@@ -244,6 +250,8 @@ jobs:
           fi
           [[ "$RELEASE_OPERATION" == publish && "$RELEASE_APPROVAL" == DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1 ]]
           # This operation requires the explicit manual approval input above.
+          # Recheck the tag before the first possible research asset deletion.
+          require_absent_release_tag
           for entry in \
             '816219839:research-provenance.json' \
             '816219598:research-samba-win7-compiled-inputs-run-45965674410.zip' \
@@ -268,6 +276,8 @@ jobs:
           }
           notes='Experimental Windows 7 SP1 x64 pre-release. Native management and whitelist tested on Windows Server 2022 hosted Runner; TCP 445 tested in a Windows process-isolated container. Actual Win7 hardware and LAN access not tested. Default loopback, explicit password and manual SCM service. Native SMB/firewall are not modified by the installer. See bundled management instructions, release evidence, source archive and checksums. Case-sensitive share behavior is a known compatibility constraint.'
           jq -n --arg sha "$target" --arg notes "$notes" '{tag_name:"4.25.1",name:"4.25.1",target_commitish:$sha,body:$notes,draft:false,prerelease:true,make_latest:"false"}' > publish.json
+          # Check again immediately before publication; never reuse an existing tag.
+          require_absent_release_tag
           gh api --method PATCH "repos/$repo/releases/$release" --input publish.json > published.json
           jq -e '.id == 464396287 and .draft == false and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' published.json >/dev/null
           gh api "repos/$repo/git/ref/tags/4.25.1" | jq -e --arg sha "$target" '.object.type == "commit" and .object.sha == $sha' >/dev/null
