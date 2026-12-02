@@ -75,16 +75,22 @@ jobs:
             echo 'BLOCKED: multiple matching assets; no replacement or deletion' >&2
             exit 1
           fi
-          # A same-name asset must be unique and identical; never replace an incomplete upload.
-          asset=$(jq -er --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '
-            [.assets[] | select(.name == $name)] | select(length == 1) | .[0] |
-            select(.digest == $digest and .size == $size and .state == "uploaded" and
-              (.id | type == "number") and .id > 0 and (.id | floor) == .id) | .id
-          ' release.json) || { echo "BLOCKED: missing or conflicting review asset: $file" >&2; exit 1; }
+          # Use the same identity predicate before and after verifying the downloaded bytes.
+          function review_asset_id() {
+            jq -er --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '
+              .assets as $assets |
+              [$assets[] | select(.name == $name)] | select(length == 1) | .[0] |
+              select(.digest == $digest and .size == $size and .state == "uploaded" and
+                (.id | type == "number") and .id > 0 and (.id | floor) == .id) |
+              .id as $id | select([$assets[] | select(.id == $id)] | length == 1) | $id
+            ' release.json
+          }
+          asset=$(review_asset_id) || { echo "BLOCKED: missing or conflicting review asset: $file" >&2; exit 1; }
           gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset" > source-review.verify.zip
           verify_bytes source-review.verify.zip
           draft
-          jq -e --argjson id "$asset" --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '([.assets[] | select(.name == $name)] | length) == 1 and any(.assets[]; .id == $id and .name == $name and .digest == $digest and .size == $size and .state == "uploaded")' release.json >/dev/null
+          final_asset=$(review_asset_id) || { echo "BLOCKED: missing or conflicting review asset after download: $file" >&2; exit 1; }
+          [[ "$final_asset" == "$asset" ]] || { echo "BLOCKED: review asset ID changed after download: $file" >&2; exit 1; }
           if [[ "$upload_rc" != 0 ]]; then
             echo "Upload recovered by verified Draft asset $asset (POST exit $upload_rc)"
           fi
