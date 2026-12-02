@@ -139,8 +139,33 @@ jobs:
             jq -e '.head_sha=="4dfe75041d35a96a200339d7588881c1185c339e" and .head_branch=="main" and .head_repository.id==.repository.id and .path==".github/workflows/win7-functional-evidence.yml" and .conclusion=="success"' >/dev/null
           gh api "repos/$repo/actions/runs/46620787682" |
             jq -e '.head_sha=="2e79f21e66f261aa7ba6684a64f615b2922b01e3" and .head_branch=="main" and .head_repository.id==.repository.id and .path==".github/workflows/win7-functional-preserve.yml" and .conclusion=="success"' >/dev/null
-          gh api "repos/$repo/releases/464396287" |
-            jq -e '.draft and .prerelease and .tag_name=="4.25.1" and any(.assets[]; .id==816768490 and .name=="samba-4.25.1-win7-x64.zip" and .size==57472289 and .state=="uploaded" and .digest=="sha256:e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499")' >/dev/null
+          release=464396287
+          function draft() {
+            gh api "repos/$repo/releases/$release" > release.json || { echo "BLOCKED: could not read current Draft" >&2; exit 1; }
+            jq -e '.id == 464396287 and .draft == true and .prerelease == true and .tag_name == "4.25.1" and .name == "4.25.1" and (.assets | type == "array")' release.json >/dev/null || { echo "BLOCKED: unexpected Draft identity" >&2; exit 1; }
+          }
+          draft
+          jq -e '
+            [.assets[] | select(.name == "samba-4.25.1-win7-x64.zip")] |
+            select(length == 1) | .[0] |
+            .id == 816768490 and .size == 57472289 and .state == "uploaded" and .digest == "sha256:e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499"
+          ' release.json >/dev/null || { echo "BLOCKED: exact accepted installation asset not present in Draft" >&2; exit 1; }
+          # Resolve both asset identities from the same initial Draft before downloading either ZIP.
+          if [[ "$RELEASE_OPERATION" == publish ]]; then
+            [[ "$RELEASE_APPROVAL" == DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1 ]]
+            source_run=$(jq -r .source.run_id "$review")
+            source_sha=$(jq -r .source.head_sha "$review")
+            source_hash=$(jq -r .source.zip_sha256 "$review")
+            source_asset=$(jq -er --arg digest "sha256:$source_hash" '
+              [.assets[] | select(.name == "samba-4.25.1-corresponding-source.zip")] |
+              select(length == 1) | .[0] |
+              select(.state == "uploaded" and .digest == $digest and
+                (.id | type == "number") and .id > 0 and (.id | floor) == .id and
+                (.size | type == "number") and .size > 0 and (.size | floor) == .size)
+            ' release.json) || { echo "BLOCKED: exact formal source asset not present in Draft" >&2; exit 1; }
+            source_asset_id=$(jq -er .id <<< "$source_asset")
+            source_size=$(jq -er .size <<< "$source_asset")
+          fi
           mkdir installation
           gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/816768490" > installation/samba-4.25.1-win7-x64-candidate.zip
           printf '%s  installation/samba-4.25.1-win7-x64-candidate.zip\n' 'e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499' | sha256sum -c -
@@ -148,7 +173,6 @@ jobs:
           [[ "$(stat -c %s installation/samba-4.25.1-win7-x64-candidate.zip)" == 57472289 ]]
           # Cache only exact Release assets whose bytes were verified in this run.
           jq -n '{name:"samba-4.25.1-win7-x64.zip",id:816768490,digest:"sha256:e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499",size:57472289,state:"uploaded"}' > verified-zip-assets.jsonl
-          release=464396287
           function require_absent_release_tag() {
             gh api "repos/$repo/git/matching-refs/tags/4.25.1" | jq -e 'type == "array" and all(.[]; .ref != "refs/tags/4.25.1")' >/dev/null || {
               echo "BLOCKED: release tag already exists or could not be checked" >&2
@@ -156,31 +180,13 @@ jobs:
             }
           }
           require_absent_release_tag
-          function draft() {
-            gh api "repos/$repo/releases/$release" > release.json || { echo "BLOCKED: could not read current Draft" >&2; exit 1; }
-            jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
-          }
           # Final source workflow must supply complete runtime AND Setup static sources.
           # prepare-draft still requires the original final Artifact. Only publish
           # may reuse the exact formal ZIP already staged in this same Draft.
           if [[ "$RELEASE_OPERATION" == prepare-draft ]]; then
             acquire source .github/workflows/win7-source-final.yml samba-corresponding-source-final sources samba-4.25.1-corresponding-source.zip
           elif [[ "$RELEASE_OPERATION" == publish ]]; then
-            [[ "$RELEASE_APPROVAL" == DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1 ]]
-            source_run=$(jq -r .source.run_id "$review")
-            source_sha=$(jq -r .source.head_sha "$review")
-            source_hash=$(jq -r .source.zip_sha256 "$review")
             verify_run "$source_run" "$source_sha" .github/workflows/win7-source-final.yml sources
-            draft
-            source_asset=$(jq -er --arg digest "sha256:$source_hash" '
-              [.assets[] | select(.name == "samba-4.25.1-corresponding-source.zip")] |
-              select(length == 1) | .[0] |
-              select(.state == "uploaded" and .digest == $digest and
-                (.id | type == "number") and .id > 0 and
-                (.size | type == "number") and .size > 0)
-            ' release.json) || { echo "BLOCKED: exact formal source asset not present in Draft" >&2; exit 1; }
-            source_asset_id=$(jq -er .id <<< "$source_asset")
-            source_size=$(jq -er .size <<< "$source_asset")
             mkdir source
             gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$source_asset_id" > source/samba-4.25.1-corresponding-source.zip
             [[ "$(stat -c %s source/samba-4.25.1-corresponding-source.zip)" == "$source_size" ]]
@@ -196,7 +202,6 @@ jobs:
           cp "$review" RELEASE-EVIDENCE.json
           cp "$GITHUB_WORKSPACE/$license_review" LICENSE-REVIEW.md
           sha256sum samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md > SHA256SUMS
-          draft
           final=(samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md SHA256SUMS)
           # Build the expected formal identities before the first remote mutation.
           # Missing formal assets are allowed; existing ones must match exactly.
