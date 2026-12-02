@@ -66,6 +66,7 @@ jobs:
                 --data-binary "@$file" \
                 "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$file" > uploaded.json || upload_rc=$?
               echo "Upload POST exit status: $upload_rc; checking Draft without retry"
+              draft
             elif [[ "$count" != 1 ]]; then
               echo 'BLOCKED: multiple matching assets; no replacement or deletion' >&2
               exit 1
@@ -74,7 +75,6 @@ jobs:
             echo 'BLOCKED: multiple matching assets; no replacement or deletion' >&2
             exit 1
           fi
-          draft
           # A same-name asset must be unique and identical; never replace an incomplete upload.
           asset=$(jq -er --arg name "$file" --arg digest "sha256:$expected" --argjson size "$size" '
             [.assets[] | select(.name == $name)] | select(length == 1) | .[0] |
