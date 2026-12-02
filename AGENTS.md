@@ -1,0 +1,72 @@
+# Samba Win7 maintenance context
+
+## Objective
+
+Maintain Samba 4.25.1 for Windows 7 SP1 x64 from the accepted offline installation ZIP and existing Release Draft. Complete the first pre-release only when actual corresponding-source, licence and release requirements are satisfied. Do not rebuild or substitute the accepted ZIP.
+
+## Context
+
+- Repository: Grinch27/samba; branch: main. Target Samba 4.25.1, Cygwin 3.4.10, official original Cygwin Setup 2.941 x86_64, local offline repository (83 runtime packages; 69 deduplicated source archives). No Python/GCC runtime build tools.
+- Default root `C:\Samba`, shared directory `C:\Samba\smb`, Cygwin path `/smb`, share `smb`. SMB user root maps to nonprivileged Windows smbshare; smbguest/anonymous access denied. User sets initial password. SCM/cygrunsrv service runs as LocalSystem, manual start; TCP 445, SMB 2.1–3.1.1, signing, no SMB1. IPv4/IPv6 loopback default and explicit dual-stack allowlist. Installer does not change native SMB/firewall. Uninstall retains shared data, account SID, config and passdb. Case-sensitive share behavior is a known constraint.
+- Historical Actions evidence (not re-run in round 16): compile [45965674410](https://github.com/Grinch27/samba/actions/runs/45965674410); identity/NTFS [46332790595](https://github.com/Grinch27/samba/actions/runs/46332790595); offline dependencies 46335697162; installation candidate 46593820425; TCP 1445 46595945101; native TCP 445 46617124376 (overall unsuccessful due to host port conflict); isolated container [46619282804](https://github.com/Grinch27/samba/actions/runs/46619282804), job 142544453593, commit b048ec6684a87976c22ffc5452969643b7e48305, actual TCP 445 dual-stack authentication, signing, file operations and anonymous denial passed on Windows Server 2022 runner/process-isolated container, not Win7 hardware.
+- Installation evidence: run [46620210703](https://github.com/Grinch27/samba/actions/runs/46620210703), artifact 15472461824 (historical expiry 2026-12-08 09:48:39 UTC), head 4dfe75041d35a96a200339d7588881c1185c339e, outer 57473411 bytes, SHA-256 dd9eccafa9cf71b7d308b85bae25f7512277960c697b47645772d93732efd28d. Preservation run [46620787682](https://github.com/Grinch27/samba/actions/runs/46620787682), head 2e79f21e66f261aa7ba6684a64f615b2922b01e3, historically uploaded and byte-verified the exact ZIP.
+- Historical Draft identity: release 464396287, name/tag 4.25.1, draft/prerelease true; no published release evidenced. Fixed asset 816768490, samba-4.25.1-win7-x64.zip, 57472289 bytes, uploaded, SHA-256 e98fc73f4332ef206bc79f0a4c2b35189d55fe62386bb7a762cd85fcfccb2499. Release target commit 015dbd341133af04a3f71a45ffaaf3a079c87e50. Samba upstream 02e8e3f93f4af787bcb3389cbff9e22e74567eb2; original build project c6d2bdec8af0c5c6cad2bb210741bc51babd3416.
+- Licence review: docs/win7-setup-licence-review.md, status PARTIAL, not approval. Official Setup tag release_2.941, commit 7acf6381077a05ac6f2b5c33b6d722b274ab0e24. Static-library actual build inputs remain incompletely established (including libgnurx); COPR mingw-libsolv build 4735265 and mingw-zstd build 6984827 provide historical source/patch candidates, not proven Setup binary inputs. RPM NOKEY is not signature verification. Do not treat candidate materials as final source.
+- Research archive [46623410185 / artifact 15473133113](https://github.com/Grinch27/samba/actions/runs/46623410185/artifacts/15473133113), job 142558757175, head 86e789965b61354f53f7fec7914b650e499f0b6c, 454614317 bytes, SHA-256 5a9297fd704cc9d6afea399462ce20137398cb8cab56a518319c061a4225397f, historical expiry 2026-12-08 10:08:37 UTC. Outer ZIP contains samba-4.25.1-corresponding-source-review.zip; intended Draft name research-samba-required-source-upstream-review-run-46623410185.zip. No actual preservation run or assigned asset ID evidenced.
+
+## Decisions
+
+- `.github/workflows/win7-release.yml` is manual-only, main-only; prepare-draft fills missing formal attachments and never deletes/publishes; publish uses staged formal source ZIP, verifies actual bytes and requires explicit approval. It must not depend on unexpired temporary source artifact during publish.
+- Formal five: samba-4.25.1-win7-x64.zip, samba-4.25.1-corresponding-source.zip, RELEASE-EVIDENCE.json, LICENSE-REVIEW.md, SHA256SUMS. Review `deployment/release/4.25.1.json` and referenced regular nonempty committed docs Markdown are exact attachment bytes, bound to GITHUB_SHA. Source workflow `.github/workflows/win7-source-final.yml`, job sources, artifact samba-corresponding-source-final, exact unique top-level regular formal ZIP. Review must satisfy existing evidence fields, including actual licence completeness and win7_real_machine=not-tested.
+- Preserve fixed install ID, digest, size and uploaded state; compare formal metadata and per-run byte-verified asset IDs. Reuse exact already-verified Release ZIPs only; never substitute Artifact bytes for Release verification. POST and DELETE are single-attempt, with existing Draft read-back recovery; no conflict overwrite or repeated mutation. Tag must be absent before publication/deletion gates, and final tag must target the tested revision.
+- Original research deletion allowlist (IDs/names; exact digest/size in workflow): 816219839 research-provenance.json; 816219598 research-samba-win7-compiled-inputs-run-45965674410.zip; 816219716 research-samba-offline-repository-candidate-run-46593820425.zip; 816219894 research-SHA256SUMS.txt; 816424924 research-samba-corresponding-source-run-46598604089.zip. Extra upstream-review archive is allowed only in prepare-draft and is not automatically deletable.
+- `.github/workflows/win7-source-review-preserve.yml` is manual-only, main-only; preserve original outer Artifact bytes, verify identity/download, no overwrite/deletion/publication. Existing win7-source-preserve.yml has a push trigger; do not move preservation logic there.
+- GitHub GET/POST/DELETE/PATCH are not a transaction; workflow concurrency does not exclude external changes. Retain existing checks without unnecessary API calls.
+
+## Constraints & Authorization
+
+- Preserve all evidence, licence, identity, tag and approval gates. The publish input `DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1` is a workflow condition, not authorization. Actual Actions dispatch, attachment changes, tag changes, public release, or other external writes require explicit current approval. Do not fabricate review records or weaken gates to resolve missing licence evidence.
+- Do not resume Cygwin upstream contact or speculative Setup 2.941 build-input research. No automatic release/monitoring or unrelated rebuilds.
+- Keep changes narrowly scoped; inspect relevant push rules before committing; use non-force main updates and [gpt-chat] commit prefix for Chat changes. Remote uses references only @main or @master if upstream has no main. Maintain root AGENTS.md each implementation round in the same commit where possible; preserve prior progress and distinguish actual tests from historical reports. Never record the current commit's own SHA in its contents; use `git log -1 -- AGENTS.md`.
+
+## Progress
+
+Historical baseline 83ed36e63f9126f9d148b480458c55f98f64490f; rounds 1–15 culminated in 758b1ef38a8345fa091ea800ddc4920957dc1150. Only win7-release.yml and win7-source-review-preserve.yml changed in that series. Historical reports, not independently reproduced in round 16:
+
+| Round | Commit | Change |
+| --- | --- | --- |
+| 1 | 3140932b265f390f6d680eaa7b56f575c5e40753 | Manual review archive preservation |
+| 2 | 2777faa2075f284b11adee1956d5cdee8b0d40f3 | Staged formal identity checks |
+| 3 | e99c07598db3852018c20513de258144a4df5470 | Reuse staged source ZIP in publish |
+| 4 | 76c05c732df2a684767adfeb29804399c8f4bb5e | Complete formal five at prepare finish |
+| 5 | 3a86c9a6ab1d42aedd46a06fee3e97e1e7b7edc8 | Bind verified IDs before PATCH |
+| 6 | cde11e3e6c2abb1652f37eb6278b803e2388a1fc | Eliminate duplicate verified ZIP downloads |
+| 7 | 88538559d18b7254092562e54839ab4d111a7b01 | Recheck absent tag before mutations |
+| 8 | a02ef2870ac260477dfc4c670769fc892306b3af | Single POST reconciliation |
+| 9 | 91954fcbd13241dea09c918a609ede3c0b078f22 | Exact streaming formal ZIP extraction |
+| 10 | 650cf04b8e4a1b78e37c329c67d3ca04068a183b | Review archive POST reconciliation |
+| 11 | 462b1bc099016a1a7911aea9132e99f417a0130b | Verified IDs before each DELETE |
+| 12 | 36bda2b56b467b26cd79be770df465f45ffe36ff | Source Run/Artifact identity binding |
+| 13 | 5145befc68d597a966d36e4487f0889db88c253a | Single initial Draft GET |
+| 14 | cfe69d6dbf5f6d64d9290a30fab7973e0bec4d12 | Review attachment Git Blob binding |
+| 15 | 758b1ef38a8345fa091ea800ddc4920957dc1150 | Single DELETE reconciliation |
+
+Rounds 2–15 previously reported local predicate/synthetic tests passing; no complete modified release Runner acceptance established.
+
+### Round 16 — 2026-12-02 (Asia/Shanghai)
+
+- Verified live main parent: [758b1ef38a8345fa091ea800ddc4920957dc1150](https://github.com/Grinch27/samba/commit/758b1ef38a8345fa091ea800ddc4920957dc1150); parent release workflow Blob 773966527817d74399568d8ec1fb41961e102113. Root AGENTS.md did not exist. Read trigger headers of all 28 workflows at this parent; neither target path matches existing push filters.
+- Move unchanged check_verified_formal_ids definition above the final check_assets true; call it in prepare-draft before success logging/exit, reusing that same release.json. Existing prepare-draft research allowlist and publish deletion/strict pre-PATCH checks unchanged; no new API or network requests.
+- Local Bash/jq simulation of the copied existing metadata and ID predicates plus revised completion sequence, with draft() replaced by a file-backed mock: 3/3 passed. Complete formal set rc=0; same name/digest/size with changed formal ID rc=1 and no PASS log; formal set plus permitted original and upstream-review research attachments rc=0. Each used exactly one mock GET. No real Actions/Release operations performed; not full workflow validation.
+- This record and the workflow change belong to the same implementation round; locate the actual resulting commit via git history rather than embedding its own SHA.
+
+## Open Issues
+
+- Licence remains PARTIAL; final source workflow/ZIP and genuine final review record not established. Public pre-release blocked. Historical Draft/Artifact availability has not been refreshed in round 16.
+- Review archive preservation not actually run; historical expiry above. Additional preserved research attachment would block publish until separately resolved.
+- Complete modified Runner workflows and real ambiguous network mutation cases not exercised. Win7 real installation/UAC/PowerShell/SCM and LAN TCP 445 remain untested; do not conflate hosted runner with Win7.
+- Post-PATCH response currently checks release identity/status and then checks tag; it does not verify returned asset identities against all five verified assets. Consider reusing published.json without extra requests in a separately authorized change.
+
+## Handoff
+
+Read live main and relevant files before a new authorized change. Use `git log -1 -- AGENTS.md` for the latest recorded round and append actual results. Preserve the accepted installation ZIP/Draft and existing gate logic. No automatic next round. Source preservation and release actions require separate authorization and satisfaction of existing conditions; otherwise report the blocker. For any next post-PATCH change, use the existing response, compare exact formal name/ID/digest/size/state and require the complete five with no extras; retain release and tag checks and distinguish a response-validation failure from rollback or non-publication.

@@ -291,13 +291,6 @@ jobs:
               echo "Upload recovered by verified Draft asset $asset (POST exit $upload_rc): $file"
             fi
           done
-          check_assets true
-          echo 'Final asset upload and download verification PASS'
-          if [[ "$RELEASE_OPERATION" == prepare-draft ]]; then
-            echo 'Formal attachments verified in existing Draft; no research deletion or public release performed'
-            exit 0
-          fi
-          [[ "$RELEASE_OPERATION" == publish && "$RELEASE_APPROVAL" == DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1 ]]
           # Reuse the latest Draft response; only the final publication check excludes research assets.
           function check_verified_formal_ids() {
             local strict="${1:-false}"
@@ -310,6 +303,16 @@ jobs:
               exit 1
             }
           }
+          check_assets true
+          if [[ "$RELEASE_OPERATION" == prepare-draft ]]; then
+            check_verified_formal_ids
+          fi
+          echo 'Final asset upload and download verification PASS'
+          if [[ "$RELEASE_OPERATION" == prepare-draft ]]; then
+            echo 'Formal attachments verified in existing Draft; no research deletion or public release performed'
+            exit 0
+          fi
+          [[ "$RELEASE_OPERATION" == publish && "$RELEASE_APPROVAL" == DELETE_5_RESEARCH_ASSETS_AND_PUBLISH_4.25.1 ]]
           # This operation requires the explicit manual approval input above.
           # Recheck the tag before the first possible research asset deletion.
           require_absent_release_tag
