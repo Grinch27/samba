@@ -44,8 +44,24 @@ jobs:
           set -euo pipefail
           repo="$GITHUB_REPOSITORY"
           [[ "$repo" == Grinch27/samba ]]
-          review="$GITHUB_WORKSPACE/deployment/release/4.25.1.json"
-          test -f "$review" || { echo 'BLOCKED: complete release review is not present'; exit 1; }
+          work="$RUNNER_TEMP/samba-release"
+          mkdir "$work"
+          cd "$work"
+          # Use committed regular blobs as both the reviewed inputs and formal attachment bytes.
+          function read_review_blob() {
+            local path="$1" destination="$2" entry metadata actual_path mode type oid
+            entry=$(git -C "$GITHUB_WORKSPACE" ls-tree --full-tree "$GITHUB_SHA" -- "$path")
+            IFS=$'\t' read -r metadata actual_path <<< "$entry"
+            read -r mode type oid <<< "$metadata"
+            [[ "$entry" != *$'\n'* && "$actual_path" == "$path" && "$type" == blob && ( "$mode" == 100644 || "$mode" == 100755 ) ]] || {
+              echo "BLOCKED: reviewed path is not a tracked regular file: $path" >&2
+              exit 1
+            }
+            git -C "$GITHUB_WORKSPACE" cat-file blob "$oid" > "$destination"
+            test -s "$destination" || { echo "BLOCKED: reviewed file is empty: $path" >&2; exit 1; }
+          }
+          review="$work/RELEASE-EVIDENCE.json"
+          read_review_blob deployment/release/4.25.1.json "$review"
           # Require explicit evidence paths, not just a bare approval boolean.
           jq -e '
             .version == "4.25.1" and .status == "reviewed-for-pre-release" and
@@ -67,10 +83,7 @@ jobs:
           ' "$review" >/dev/null
           license_review=$(jq -r .license_review "$review")
           [[ "$license_review" =~ ^docs/[A-Za-z0-9_.-]+\.md$ ]]
-          test -s "$GITHUB_WORKSPACE/$license_review"
-          work="$RUNNER_TEMP/samba-release"
-          mkdir "$work"
-          cd "$work"
+          read_review_blob "$license_review" LICENSE-REVIEW.md
           repo_id=$(gh api "repos/$repo" --jq .id)
           # Tag the source revision that actually produced the tested ZIP.
           target=015dbd341133af04a3f71a45ffaaf3a079c87e50
@@ -199,8 +212,6 @@ jobs:
           fi
           mv installation/samba-4.25.1-win7-x64-candidate.zip samba-4.25.1-win7-x64.zip
           mv source/samba-4.25.1-corresponding-source.zip .
-          cp "$review" RELEASE-EVIDENCE.json
-          cp "$GITHUB_WORKSPACE/$license_review" LICENSE-REVIEW.md
           sha256sum samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md > SHA256SUMS
           final=(samba-4.25.1-win7-x64.zip samba-4.25.1-corresponding-source.zip RELEASE-EVIDENCE.json LICENSE-REVIEW.md SHA256SUMS)
           # Build the expected formal identities before the first remote mutation.
