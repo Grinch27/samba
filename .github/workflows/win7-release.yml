@@ -223,17 +223,17 @@ jobs:
             jq -n --arg name "$file" --arg digest "sha256:$hash" --argjson size "$size" ' {name:$name,digest:$digest,size:$size} ' >> expected-formal.jsonl
           done
           jq -s . expected-formal.jsonl > expected-formal.json
-          function check_assets() {
-            local complete="${1:-false}"
-            draft
+          function check_asset_metadata() {
+            local complete="${1:-false}" response="${2:-release.json}"
             # The new review archive has no assigned asset ID until it is uploaded.
             # Match its fixed name, digest, size and uploaded state; never allow it in publish.
             jq -e --arg operation "$RELEASE_OPERATION" --argjson complete "$complete" --slurpfile formal expected-formal.json '
               def same($a): .name == $a.name and .digest == $a.digest and .size == $a.size;
+              (.assets | type == "array") and
               (.assets | length == ([.[].name] | unique | length)) and
               (.assets | length == ([.[].id] | unique | length)) and
               # Partial formal sets are valid only while preparing attachments.
-              # Completion and publication require the full set in this same Draft response.
+              # Completion and publication require the full set in this same response.
               (.assets as $assets |
                 if $operation == "publish" or $complete then
                   all($formal[0][]; .name as $name | any($assets[]; .name == $name))
@@ -248,10 +248,14 @@ jobs:
                   (.id==816219894 and .name=="research-SHA256SUMS.txt" and .digest=="sha256:1430791f62f7d5a403a310b4c193ccd1969edaf6eaef3ad43543b4c1f320ac96" and .size == 343) or
                   (.id==816424924 and .name=="research-samba-corresponding-source-run-46598604089.zip" and .digest=="sha256:ab565b88fd198f9ff40aed63951d2bc9912e3126b3e3fd7f9048c350eea3a810" and .size == 411742858) or
                   ($operation == "prepare-draft" and .name == "research-samba-required-source-upstream-review-run-46623410185.zip" and .digest == "sha256:5a9297fd704cc9d6afea399462ce20137398cb8cab56a518319c061a4225397f" and .size == 454614317)))
-            ' release.json >/dev/null || {
-              echo 'BLOCKED: unexpected, conflicting or unapproved Draft attachment' >&2
+            ' "$response" >/dev/null || {
+              echo "BLOCKED: unexpected, conflicting or unapproved attachment in $response" >&2
               exit 1
             }
+          }
+          function check_assets() {
+            draft
+            check_asset_metadata "$@"
           }
           # Record only assets whose downloaded bytes passed verification in this run.
           : > verified-formal.jsonl
@@ -291,15 +295,15 @@ jobs:
               echo "Upload recovered by verified Draft asset $asset (POST exit $upload_rc): $file"
             fi
           done
-          # Reuse the latest Draft response; only the final publication check excludes research assets.
+          # Reuse the selected response; strict mode excludes all research assets.
           function check_verified_formal_ids() {
-            local strict="${1:-false}"
+            local strict="${1:-false}" response="${2:-release.json}"
             jq -e --argjson strict "$strict" --slurpfile formal expected-formal.json --slurpfile verified verified-formal.jsonl '
               ($formal[0] | map(.name) | sort) as $names |
               ($verified | map(.name) | sort) == $names and
               ([.assets[] | select($strict or (.name as $name | $names | index($name) != null)) | {name,id}] | sort_by(.name)) == ($verified | sort_by(.name))
-            ' release.json >/dev/null || {
-              echo "BLOCKED: Draft assets differ from the exact verified formal set" >&2
+            ' "$response" >/dev/null || {
+              echo "BLOCKED: assets in $response differ from the exact verified formal set" >&2
               exit 1
             }
           }
@@ -349,6 +353,9 @@ jobs:
           # Check again immediately before publication; never reuse an existing tag.
           require_absent_release_tag
           gh api --method PATCH "repos/$repo/releases/$release" --input publish.json > published.json
-          jq -e '.id == 464396287 and .draft == false and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' published.json >/dev/null
+          echo 'Publication PATCH returned; response validation failure does not roll back publication'
+          jq -e '.id == 464396287 and .draft == false and .prerelease == true and .tag_name == "4.25.1" and .name == "4.25.1"' published.json >/dev/null
+          check_asset_metadata true published.json
+          check_verified_formal_ids true published.json
           gh api "repos/$repo/git/ref/tags/4.25.1" | jq -e --arg sha "$target" '.object.type == "commit" and .object.sha == $sha' >/dev/null
           echo 'Pre-release published at the tested source revision'
