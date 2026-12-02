@@ -325,7 +325,17 @@ jobs:
             count=$(jq --argjson id "$id" '[.assets[] | select(.id == $id)] | length' release.json)
             if [[ "$count" == 1 ]]; then
               jq -e --argjson id "$id" --arg name "$name" 'any(.assets[]; .id == $id and .name == $name)' release.json >/dev/null
-              gh api --method DELETE "repos/$repo/releases/assets/$id"
+              gh api --method DELETE "repos/$repo/releases/assets/$id" || {
+                delete_rc=$?
+                echo "DELETE exit status for asset $id: $delete_rc; checking Draft without retry" >&2
+                check_assets
+                check_verified_formal_ids
+                jq -e --argjson id "$id" --arg name "$name" 'all(.assets[]; .id != $id and .name != $name)' release.json >/dev/null || {
+                  echo "BLOCKED: research asset ID or name still present: $id ($name)" >&2
+                  exit "$delete_rc"
+                }
+                echo "Draft read-back confirms research asset ID and name absent: $id ($name)"
+              }
             elif [[ "$count" != 0 ]]; then exit 1; fi
           done
           # Use the same latest Draft response for full identity and verified-ID checks.
