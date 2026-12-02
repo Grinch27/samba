@@ -34,14 +34,14 @@ jobs:
           size=454614317
           file=research-samba-required-source-upstream-review-run-46623410185.zip
           cd "$RUNNER_TEMP"
-          repo_id=$(gh api "repos/$repo" --jq .id)
+          repo_id=$(gh api "repos/$repo" | jq -er '.id | select(type == "number" and . > 0 and floor == .)')
           gh api "repos/$repo/actions/runs/$run" |
-            jq -e --arg sha "$source_sha" --argjson repo "$repo_id" '.head_sha == $sha and .head_branch == "main" and .head_repository.id == $repo and .repository.id == $repo and .conclusion == "success" and .path == ".github/workflows/win7-setup-copr-source.yml"' >/dev/null
+            jq -e --arg sha "$source_sha" --argjson repo "$repo_id" --argjson run "$run" '.id == $run and .head_sha == $sha and .head_branch == "main" and .head_repository.id == $repo and .repository.id == $repo and .conclusion == "success" and .path == ".github/workflows/win7-setup-copr-source.yml"' >/dev/null
           gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" |
             jq -e 'any(.jobs[]; .name == "sources" and .conclusion == "success")' >/dev/null
           function draft() {
             gh api "repos/$repo/releases/$release" > release.json || { echo "BLOCKED: could not read current Draft" >&2; exit 1; }
-            jq -e '.id == 464396287 and .draft and .prerelease and .tag_name == "4.25.1" and .name == "4.25.1"' release.json >/dev/null
+            jq -e '.id == 464396287 and .draft == true and .prerelease == true and .tag_name == "4.25.1" and .name == "4.25.1" and (.assets | type == "array")' release.json >/dev/null
           }
           function verify_bytes() {
             [[ "$(stat -c %s "$1")" == "$size" ]]
