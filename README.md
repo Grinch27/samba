@@ -6,7 +6,7 @@
 
 ## 当前正式构建：每次全新构建
 
-- 唯一主入口：[`win7-build.yml`](.github/workflows/win7-build.yml)，手动在 main 启动新 Run；不得重跑旧 attempt。固定 Samba 4.25.1、Cygwin 3.4.10、官方 Setup 2.941 x86_64。
+- 唯一主入口：[`win7-build.yml`](.github/workflows/win7-build.yml)，支持手动启动；main 提交修改主工作流或其十个同 Run helper 时自动启动完整新 Run；不得重跑旧 attempt。固定 Samba 4.25.1、Cygwin 3.4.10、官方 Setup 2.941 x86_64。
 - prepare → compile → package；native-test、tcp445-test、sources 并行使用本次安装候选/锁定输入；aggregate 汇总实际结果。复用仓库脚本与本地 reusable workflows，所有 Artifact 传递限本次 Run。
 - 每次重新取得上游输入并编译、生成83包原生离线仓库、安装 ZIP、对应源码及许可研究材料。禁止历史 Actions Artifact、Release/Draft 附件和跨 Run 缓存作为输入。
 - 原生管理与容器 TCP 445 验收必须绑定完全相同的新 ZIP 字节；许可仍为 PARTIAL，Win7 实机和 LAN 未测试。
