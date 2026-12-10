@@ -11,7 +11,35 @@
 - 每次重新取得上游输入并编译、生成83包原生离线仓库、安装 ZIP、对应源码及许可研究材料。禁止历史 Actions Artifact、Release/Draft 附件和跨 Run 缓存作为输入。
 - 原生管理与容器 TCP 445 验收必须绑定完全相同的新 ZIP 字节；许可仍为 PARTIAL，Win7 实机和 LAN 未测试。
 - 旧 Draft 六项附件不变；主构建仅生成 Actions Artifact，不上传 Release、不创建标签、不发布。现有发布工作流仍绑定历史产物，需另行授权迁移。
-- 以下原工作流架构及结果仅作为历史研究记录，不是新的构建执行步骤。本次新工作流尚未进行真实 Runner 验收。
+- 首次 Clean Build 已完成实际 Runner 验收，见下节。以下旧工作流架构及结果仅作为历史研究记录，不是新的构建执行步骤；历史结论及授权不得覆盖当前正式路线。
+
+## 首次 Clean Build 成功验收（2026-12-10）
+
+构建基线 [fb219a9a77861291b59e63fb3c539b5b4172d92c](https://github.com/Grinch27/samba/commit/fb219a9a77861291b59e63fb3c539b5b4172d92c)，[Run 48464063244](https://github.com/Grinch27/samba/actions/runs/48464063244)，push，attempt 1，耗时29分05秒。13/13 Job 成功，17项 Artifact；本阶段已正式验收结束。
+
+| 验收 | 实际结果 |
+| --- | --- |
+| 固定环境 | Setup 2.941、Cygwin 3.4.10、GCC 11.4.0、Python 3.9.16（仅构建） |
+| Samba 4.25.1 | 四程序成功链接，16个 DLL 对应16个运行包 |
+| 原生离线部署 | 83包，无 Python 运行包；一键部署、服务管理、改密、白名单和卸载保留通过 |
+| 独立容器 TCP 445 | IPv4/IPv6 回环、SMB2.1/3.1.1 强制签名、认证、CRUD及拒绝测试通过 |
+| 对应源码 | 83包映射、69个去重源归档、Setup 链接库及 COPR 研究材料重新收集成功 |
+| 最终许可 | PARTIAL；libgnurx 实际链接输入未确定，COPR 签名 NOKEY |
+| Win7 实机 / LAN | 未测试；宿主445占用，原生管理使用研究端口1445 |
+| 公开发布 | BLOCKED；旧发布契约仍绑定历史安装包 |
+
+[完整本次交付 Artifact 16364800166](https://github.com/Grinch27/samba/actions/runs/48464063244/artifacts/16364800166)，512235442 bytes，保留7天，SHA-256：
+
+`7daba08cef85a91a368dbd4e94951c67b58a4281d31e66365eacbc3a556eda47`
+
+内部 ZIP（aggregate 实际 BUILD-EVIDENCE.json 输出）：
+
+| 文件 | Bytes | SHA-256 |
+| --- | ---: | --- |
+| samba-4.25.1-win7-x64.zip | 57472302 | `76eebae2aa6c294483badc7b9f05a81471d9368b824b9621154d4aea3cbbf8f6` |
+| samba-4.25.1-corresponding-source-review.zip | 454707816 | `dc0f5c5154ba43413a9eab46b8ad32178e5d0f5a26d6b3ab0adf9bfc170ffe0c` |
+
+已读取13个 Job 的完整日志，未在 Chat 环境独立下载解包最终外层 Artifact。编译存在非致命 IDL、dllimport 和 cygcheck 诊断；完整功能验收通过，不宣称零警告。单独 actionlint 和 PowerShell 原生解析未执行。旧 Draft 六项附件、发布门禁及第18轮跳过状态保留。新交付是本次研究候选，不自动上传、替换旧附件或发布；后续发布契约需要独立授权。禁止将本次产物作为下一次 Clean Build 输入。
 
 ## 项目架构与执行路径（历史研究）
 
