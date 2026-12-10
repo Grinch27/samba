@@ -3,39 +3,18 @@
 # 验证：版本固定、官方签名与归档摘要、精确源码映射。
 name: Samba Win7 corresponding source research
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/win7-source-research.yml
-      - research/cygwin-legacy/collect-release-sources.py
-  workflow_dispatch:
+  workflow_call:
+
 permissions:
   contents: read
 jobs:
-  restore:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@main
-        with:
-          persist-credentials: false
-      - name: Recover verified offline repository
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 research/cygwin-legacy/restore-draft.py offline "$RUNNER_TEMP/offline"
-      - uses: actions/upload-artifact@main
-        with:
-          name: offline-source-input
-          path: |
-            ${{ runner.temp }}/offline/runtime-lock.json
-            ${{ runner.temp }}/offline/setup-x86_64.exe
-          retention-days: 1
   sources:
-    needs: restore
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Require a fresh workflow dispatch
+        shell: bash
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
       - uses: actions/checkout@main
         with:
           persist-credentials: false
@@ -43,7 +22,11 @@ jobs:
         with:
           name: offline-source-input
           path: ${{ runner.temp }}/offline
-      - name: Verify frozen Setup and package indexes
+      - uses: actions/download-artifact@main
+        with:
+          name: source-index-inputs
+          path: ${{ runner.temp }}/source-indexes
+      - name: Verify same-run Setup and package indexes
         shell: bash
         run: |
           set -euo pipefail
@@ -51,18 +34,14 @@ jobs:
           mkdir -p "$work"
           export GNUPGHOME="$RUNNER_TEMP/source-gnupg"
           mkdir -m 700 "$GNUPGHOME"
-          curl -fsSL --retry 2 --max-time 60 https://cygwin.com/key/pubring.asc -o "$work/pubring.asc"
+          cp "$RUNNER_TEMP/source-indexes/"{pubring.asc,historical.xz,modern.xz,modern.xz.sig,setup-x86_64.exe.sig} "$work/"
+          (cd "$RUNNER_TEMP/source-indexes"; sha256sum -c index-SHA256SUMS)
           gpg --batch --import "$work/pubring.asc"
-          curl -fsSL --retry 2 --max-time 60 https://cygwin.com/setup/setup-2.941.x86_64.exe.sig -o "$work/setup-x86_64.exe.sig"
           gpg --batch --status-fd 1 --verify "$work/setup-x86_64.exe.sig" "$RUNNER_TEMP/offline/setup-x86_64.exe" > "$work/setup-signature.txt"
           grep -E '^\[GNUPG:\] VALIDSIG .*56405CF6FCC81574682A5D561A698DE9E2E56300( |$)' "$work/setup-signature.txt"
           expected=$(jq -er '.setup_sha256' "$RUNNER_TEMP/offline/runtime-lock.json")
           printf '%s  %s\n' "$expected" "$RUNNER_TEMP/offline/setup-x86_64.exe" | sha256sum -c -
           printf '%s  setup-x86_64.exe\n' "$expected" > "$work/setup-sha256.txt"
-          curl -fsSL --retry 2 --max-time 90 http://ctm.crouchingtigerhiddenfruitbat.org/pub/cygwin/circa/64bit/2024/01/30/231215/x86_64/setup.xz -o "$work/historical.xz"
-          mirror=https://mirrors.kernel.org/sourceware/cygwin
-          curl -fsSL --retry 2 --max-time 60 "$mirror/x86_64/setup.xz" -o "$work/modern.xz"
-          curl -fsSL --retry 2 --max-time 60 "$mirror/x86_64/setup.xz.sig" -o "$work/modern.xz.sig"
           gpg --batch --status-fd 1 --verify "$work/modern.xz.sig" "$work/modern.xz" > "$work/modern-signature.txt"
           grep -E '^\[GNUPG:\] VALIDSIG .*56405CF6FCC81574682A5D561A698DE9E2E56300( |$)' "$work/modern-signature.txt"
           echo 'Setup 2.941 signature and exact archived binary PASS'
@@ -76,12 +55,13 @@ jobs:
           commit=$(git -C "$RUNNER_TEMP/samba-source" rev-parse 'FETCH_HEAD^{commit}')
           test "$commit" = 02e8e3f93f4af787bcb3389cbff9e22e74567eb2
           git -C "$RUNNER_TEMP/samba-source" archive --format=tar.gz -o "$work/samba-upstream.tar.gz" "$commit"
-          git fetch --depth=1 origin c6d2bdec8af0c5c6cad2bb210741bc51babd3416
-          git archive --format=tar.gz -o "$work/build-project.tar.gz" c6d2bdec8af0c5c6cad2bb210741bc51babd3416
+          git archive --format=tar.gz -o "$work/build-project.tar.gz" "$GITHUB_SHA"
           git init -q "$RUNNER_TEMP/setup-source"
           git -C "$RUNNER_TEMP/setup-source" fetch --depth=1 https://sourceware.org/git/cygwin-apps/setup.git refs/tags/release_2.941
-          git -C "$RUNNER_TEMP/setup-source" archive --format=tar.gz -o "$work/setup-source.tar.gz" 'FETCH_HEAD^{commit}'
-          git -C "$RUNNER_TEMP/setup-source" rev-parse 'FETCH_HEAD^{commit}' > "$work/setup-source-commit.txt"
+          setup_commit=$(git -C "$RUNNER_TEMP/setup-source" rev-parse 'FETCH_HEAD^{commit}')
+          test "$setup_commit" = 7acf6381077a05ac6f2b5c33b6d722b274ab0e24
+          git -C "$RUNNER_TEMP/setup-source" archive --format=tar.gz -o "$work/setup-source.tar.gz" "$setup_commit"
+          printf '%s\n' "$setup_commit" > "$work/setup-source-commit.txt"
       - name: Collect exact corresponding runtime sources
         shell: bash
         run: |
@@ -97,3 +77,23 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  setup-required:
+    uses: ./.github/workflows/win7-setup-required-materials.yml
+
+  setup-notice:
+    needs: setup-required
+    uses: ./.github/workflows/win7-setup-notice-review.yml
+
+  setup-lgpl:
+    uses: ./.github/workflows/win7-setup-copyleft-review.yml
+
+  setup-linked:
+    uses: ./.github/workflows/win7-setup-linked-libraries.yml
+
+  setup-copr:
+    uses: ./.github/workflows/win7-setup-copr-source.yml
+
+  assemble:
+    needs: [sources, setup-required, setup-notice, setup-lgpl, setup-linked, setup-copr]
+    uses: ./.github/workflows/win7-source-assembly-review.yml

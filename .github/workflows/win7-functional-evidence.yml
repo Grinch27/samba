@@ -2,11 +2,8 @@
 # Both actual native manager/whitelist tests and isolated TCP 445 protocol are required.
 # This workflow cannot publish, alter services or approve missing licence materials.
 name: Accept exact Samba 4.25.1 functional ZIP
+# Historical research only; not a clean-build input or automatic continuation.
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/win7-functional-evidence.yml
   workflow_dispatch:
 permissions:
   contents: read

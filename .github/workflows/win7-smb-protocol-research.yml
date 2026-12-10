@@ -6,16 +6,8 @@
 # 验证重点：来源 Run、原生 Setup 安装、无目标 Python、真实 SYSTEM 和双栈协议。
 name: Samba Win7 minimal SMB protocol research
 
+# Historical research only; not a clean-build input or automatic continuation.
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/win7-smb-protocol-research.yml
-      - research/cygwin-legacy/smb-protocol-probe.ps1
-  workflow_run:
-    workflows: ["Samba managed deployment research"]
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
     inputs:
       source_run_id:

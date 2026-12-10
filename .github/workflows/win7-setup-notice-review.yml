@@ -3,34 +3,29 @@
 # Candidate RPM release correspondence and relinking obligations remain explicit.
 name: Review required Setup licence materials
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/win7-setup-notice-review.yml
-  workflow_dispatch:
+  workflow_call:
+
 permissions:
   contents: read
-  actions: read
 jobs:
   review:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Recover verified source candidates and extract notices
+      - name: Require a fresh workflow dispatch
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/download-artifact@main
+        with:
+          name: setup-required-library-materials
+          path: ${{ runner.temp }}/notice-review/candidates
+      - name: Extract notices from same-run source candidates
+        shell: bash
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/notice-review"
           mkdir -p "$work/candidates" "$work/notices" "$work/extracted"
           cd "$work"
-          hash=3d172d019f622f212868d8047eb23c3c1979910346aa84714ba4a8f1bff88a5d
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15471012850" |
-            jq -e --arg digest "sha256:$hash" '.name=="setup-required-library-materials" and .expired==false and .digest==$digest and .workflow_run.id==46618371515' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15471012850/zip" > input.zip
-          printf '%s  input.zip\n' "$hash" | sha256sum -c -
-          unzip -q input.zip -d candidates
           (cd candidates/sources; sha256sum -c ../SHA256SUMS)
           if ! command -v rpm2cpio >/dev/null || ! command -v cpio >/dev/null; then
             sudo apt-get update -qq
@@ -133,7 +128,7 @@ jobs:
                   if start <= rva < start+size:
                       return raw+rva-start
               raise ValueError(f"Unmapped address: {va:#x}")
-          # Address evidence comes from named version functions in Run 46611028111.
+          # Static version-function addresses from historical Run 46611028111; no artifact input.
           # Resolve the returned data rather than guessing from unrelated strings.
           addresses = {"bzip2": 0x14038f0c0, "zstd": 0x140387cf0,
                        "xz": 0x14038a960, "zlib": 0x140393940,
@@ -147,7 +142,7 @@ jobs:
           Path("linked-versions.json").write_text(json.dumps({
               "status": "version evidence only; not exact RPM release",
               "signed_executable_sha256": hashlib.sha256(data).hexdigest(),
-              "symbol_evidence_run": 46611028111, "versions": versions}, indent=2)+"\n")
+              "symbol_evidence": "Setup 2.941 static addresses from historical Run 46611028111 (reference only)", "versions": versions}, indent=2)+"\n")
           PY
       - uses: actions/upload-artifact@main
         if: always()

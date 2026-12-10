@@ -1,69 +1,30 @@
 # 待确认：旧 Cygwin 编译器及基础依赖是否完成 Samba 4.25.1 配置。
 # 歧义：Server 2022 构建不代表 Win7 可正确运行和切换 NTFS 身份。
 # 后续研究：Win7 VM 上的 SMB2+/签名、IPC 和双用户权限验收。
-# 潜在优化：冷编译成功后测量缓存及 Heimdal 路线。
+# 潜在优化：只在实际冷构建结果支持时简化工具链；不使用跨 Run 缓存。
 # 风险：历史镜像无索引签名，必须校验固定索引与包；直接解包不执行通用安装器脚本。
 # 验证重点：3.4.10 ABI、Waf 配置、smbd 及辅助工具构建。
-name: Samba smbd Cygwin 3.4.10 Win7 research
+name: Compile Samba Win7 (same-run helper)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/resolve-samba-stable.yml
-      - .github/workflows/prepare-cygwin-dependencies.yml
-      - research/cygwin-legacy/verify-cache.py
-      - research/cygwin-legacy/repair-python.py
-      - research/cygwin-legacy/package-smbd.py
-      - research/cygwin-legacy/overlay-packages.py
-      - research/cygwin-legacy/runtime-packages.py
-      - research/probe-smbd-fileshare.sh
-      - .github/workflows/samba-fileshare-control.yml
-      - research/cygwin-legacy/overlay.sh
-      - research/cygwin-legacy/packages.tsv
-      - research/probe-cygwin-smbd.sh
-      - research/cygwin-vfs-compat.patch
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  runner-image:
-    name: ubuntu-latest - runner-image
-    runs-on: ubuntu-latest
-    outputs:
-      RUNNER_IMAGE: ${{ steps.resolve-runner-image.outputs.RUNNER_IMAGE }}
-    steps:
-      - name: Resolve runner-image
-        id: resolve-runner-image
-        uses: Grinch27/github-actions/.github/actions/resolve-runner-image@main
-
-  resolve:
-    needs: runner-image
-    uses: ./.github/workflows/resolve-samba-stable.yml
-    with:
-      runner_image: ${{ needs.runner-image.outputs.RUNNER_IMAGE }}
-    permissions:
-      contents: read
-
-  dependencies:
-    needs: runner-image
-    uses: ./.github/workflows/prepare-cygwin-dependencies.yml
-    with:
-      runner_image: ${{ needs.runner-image.outputs.RUNNER_IMAGE }}
-    permissions:
-      contents: read
-
   legacy-smbd:
-    needs: [resolve, dependencies]
-    name: Samba ${{ needs.resolve.outputs.version }} on Cygwin 3.4.10 x64
+    name: Samba 4.25.1 on Cygwin 3.4.10 x64
     runs-on: windows-2022
     timeout-minutes: 120
     env:
-      SAMBA_VERSION: ${{ needs.resolve.outputs.version }}
-      SAMBA_COMMIT: ${{ needs.resolve.outputs.commit }}
+      SAMBA_VERSION: '4.25.1'
+      SAMBA_COMMIT: 02e8e3f93f4af787bcb3389cbff9e22e74567eb2
     steps:
+      - name: Require a fresh workflow dispatch
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Start a new complete workflow run instead of re-running jobs' }
       - name: Preserve LF line endings
         shell: pwsh
         run: git config --global core.autocrlf input
@@ -179,7 +140,6 @@ jobs:
           python research/cygwin-legacy/runtime-packages.py --manifest (Join-Path $package 'manifest.json') --historical (Join-Path $env:RUNNER_TEMP 'cygwin-cache') --overlay (Join-Path $env:RUNNER_TEMP 'cygwin-overlay') --lock (Join-Path $package 'packages.tsv') --root (Join-Path $env:RUNNER_TEMP 'cygwin-3.4.10') --output (Join-Path $package 'runtime-package-candidates.json')
           exit $LASTEXITCODE
       - name: Retain compiled research inputs
-        if: ${{ !cancelled() && steps.compiled.outcome == 'success' }}
         uses: actions/upload-artifact@main
         with:
           name: samba-win7-compiled-inputs
@@ -228,17 +188,3 @@ jobs:
             ${{ runner.temp }}/smbd-legacy-evidence/installer-*
           if-no-files-found: warn
           retention-days: 7
-
-  access-control:
-    name: Verify SMB access-control reference
-    needs: [runner-image, resolve]
-    uses: ./.github/workflows/samba-fileshare-control.yml
-    with:
-      runner_image: ${{ needs.runner-image.outputs.RUNNER_IMAGE }}
-      version: ${{ needs.resolve.outputs.version }}
-      commit: ${{ needs.resolve.outputs.commit }}
-    permissions:
-      contents: read
-
-  # Compilation does not run Windows deployment or publication gates.
-  # Workflow-only edits use workflow_dispatch; source edits trigger builds.

@@ -1,10 +1,19 @@
 # Samba Win7 服务端构建研究
 
-**当前正式路线：** 独立 Cygwin 3.4.10 Setup 离线安装，默认 `C:\Samba`，共享 `/smb`，默认登录名 `root`（映射至受限账户 `smbshare`，不授予系统 root 权限）。统一配置候选见 [deployment/smb.conf](deployment/smb.conf)，账户映射见 [deployment/smbusers](deployment/smbusers)，最新规范见 [管理式部署研究](docs/win7-cygwin-managed-deployment.md#首版正式规范统一配置单账户和安装根2026-11-25)。以下旧便携路线与多账户记录为研究历史，非现行部署说明。尚未完成正式安装包与运行验收。
+**当前正式路线：** 独立 Cygwin 3.4.10 Setup 离线安装，默认 `C:\Samba`，共享 `/smb`，默认登录名 `root`（映射至受限账户 `smbshare`，不授予系统 root 权限）。统一配置候选见 [deployment/smb.conf](deployment/smb.conf)，账户映射见 [deployment/smbusers](deployment/smbusers)，最新规范见 [管理式部署研究](docs/win7-cygwin-managed-deployment.md#首版正式规范统一配置单账户和安装根2026-11-25)。以下旧便携路线与多账户记录为研究历史，非现行部署说明。此前已完成历史安装候选的组合功能验收；Win7 实机及 LAN 仍未测试。
 
 目标是在 Windows 7 上运行 Samba 独立文件服务器 `smbd.exe`，将 Win7 本机目录共享给局域网客户端。以 Samba 4.25.1 和 Win7 SP1 x64 为首轮研究基线，借鉴 Notepad++ 固定构建输入、检查 Windows 产物并单独验证运行的做法。
 
-## 项目架构与执行路径
+## 当前正式构建：每次全新构建
+
+- 唯一主入口：[`win7-build.yml`](.github/workflows/win7-build.yml)，手动在 main 启动新 Run；不得重跑旧 attempt。固定 Samba 4.25.1、Cygwin 3.4.10、官方 Setup 2.941 x86_64。
+- prepare → compile → package；native-test、tcp445-test、sources 并行使用本次安装候选/锁定输入；aggregate 汇总实际结果。复用仓库脚本与本地 reusable workflows，所有 Artifact 传递限本次 Run。
+- 每次重新取得上游输入并编译、生成83包原生离线仓库、安装 ZIP、对应源码及许可研究材料。禁止历史 Actions Artifact、Release/Draft 附件和跨 Run 缓存作为输入。
+- 原生管理与容器 TCP 445 验收必须绑定完全相同的新 ZIP 字节；许可仍为 PARTIAL，Win7 实机和 LAN 未测试。
+- 旧 Draft 六项附件不变；主构建仅生成 Actions Artifact，不上传 Release、不创建标签、不发布。现有发布工作流仍绑定历史产物，需另行授权迁移。
+- 以下原工作流架构及结果仅作为历史研究记录，不是新的构建执行步骤。本次新工作流尚未进行真实 Runner 验收。
+
+## 项目架构与执行路径（历史研究）
 
 以下为仓库实际工作流及运行边界（核验基线 [`e82976d`](https://github.com/Grinch27/samba/tree/e82976db11a2463495d777ac83dfad5474b697ba)，2026-12-01 UTC）。本仓库维护构建、兼容补丁、部署与验证代码；Samba 本体从上游按稳定版本及提交取得。文中的成功或失败仅指对应 CI 研究结果，不代表 Win7 实机验收。
 

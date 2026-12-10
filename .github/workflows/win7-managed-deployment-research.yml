@@ -6,20 +6,8 @@
 # 验证重点：独立 Setup 根、四工具启动、正式配置解析及实际 SID/UID。
 name: Samba managed deployment research
 
+# Historical research only; not a clean-build input or automatic continuation.
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/win7-managed-deployment-research.yml
-      - research/cygwin-legacy/runtime-closure.py
-      - research/cygwin-legacy/offline-repository.py
-      - research/cygwin-legacy/system-identity-probe.ps1
-      - deployment/smb.conf
-      - deployment/smbusers
-  workflow_run:
-    workflows: ["Samba smbd Cygwin 3.4.10 Win7 research"]
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
     inputs:
       source_run_id:

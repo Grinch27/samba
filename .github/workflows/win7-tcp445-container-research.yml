@@ -1,21 +1,20 @@
 # Research: native Windows network compartment, no host SMB/driver changes.
-# Scope: exact tested ZIP only; no port publishing, no extra image downloads.
+# Scope: exact same-run ZIP only; no port publishing, no extra image downloads.
 # Container success is not a Win7 physical-machine result.
 name: Samba TCP 445 isolated Windows compartment research
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/win7-tcp445-container-research.yml
-  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
-  actions: read
 jobs:
   probe:
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
+      - name: Require a fresh workflow dispatch
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Start a new complete workflow run instead of re-running jobs' }
       - name: Test port availability in preinstalled Windows container
         shell: pwsh
         run: |
@@ -53,27 +52,19 @@ jobs:
           Write-Host 'Host native SMB untouched; container TCP 445 availability PASS'
       - uses: actions/checkout@main
         with:
-          ref: 015dbd341133af04a3f71a45ffaaf3a079c87e50
           persist-credentials: false
       - uses: actions/setup-python@main
         with:
           python-version: '3.13'
-      - name: Recover exact accepted one-click ZIP
+      - uses: actions/download-artifact@main
+        with:
+          name: samba-win7-install-zip-candidate
+          path: ${{ runner.temp }}/tcp445-input
+      - name: Verify same-run candidate and prepare client
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $expected = '9b8c3f1d673e48bbd231a136785092bd79270b1eea3f10bb7f3e621956661e3e'
-          $a = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/15471905167" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $a.expired -or $a.digest -ne "sha256:$expected" -or $a.workflow_run.id -ne 46617124376 -or $a.name -ne 'samba-win7-install-zip-candidate') { throw 'Wrong accepted candidate' }
           $dir = Join-Path $env:RUNNER_TEMP 'tcp445-input'
-          New-Item -ItemType Directory -Path $dir | Out-Null
-          $outer = Join-Path $env:RUNNER_TEMP 'tcp445-outer.zip'
-          # Native cmd preserves binary stdout on Windows PowerShell versions.
-          cmd.exe /d /c "gh api repos/$env:GITHUB_REPOSITORY/actions/artifacts/15471905167/zip > ""$outer"""
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $outer -Algorithm SHA256).Hash -ne $expected) { throw 'Outer artifact mismatch' }
-          Expand-Archive -LiteralPath $outer -DestinationPath $dir
           $zip = Join-Path $dir 'samba-4.25.1-win7-x64-candidate.zip'
           $line = (Get-Content -LiteralPath (Join-Path $dir 'SHA256SUMS') -Raw).Trim()
           if ($line -notmatch '^([a-f0-9]{64})  samba-4\.25\.1-win7-x64-candidate\.zip$' -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Inner ZIP mismatch' }
@@ -169,3 +160,17 @@ jobs:
           $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
           docker run --rm --pull never --isolation process --network nat --user ContainerAdministrator -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e RUNNER_OS -e RUNNER_TEMP=C:\acceptance --mount "type=bind,source=$dir,target=C:\input,readonly" $image powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded
           if ($LASTEXITCODE -ne 0) { throw 'Container deployment or protocol gate failed; no release approval' }
+          $evidence = @{
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            project_head_sha = $env:GITHUB_SHA
+            zip_sha256 = (Get-FileHash -Algorithm SHA256 (Join-Path $dir 'samba-4.25.1-win7-x64-candidate.zip')).Hash.ToLowerInvariant()
+            container_tcp445_dual_stack_pass = $true
+            anonymous_denied = $true
+          }
+          $evidence | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'tcp445-evidence.json')
+      - uses: actions/upload-artifact@main
+        with:
+          name: tcp445-functional-evidence
+          path: ${{ runner.temp }}/tcp445-evidence.json
+          if-no-files-found: error
