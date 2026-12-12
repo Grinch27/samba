@@ -4,6 +4,14 @@
 
 目标是在 Windows 7 上运行 Samba 独立文件服务器 `smbd.exe`，将 Win7 本机目录共享给局域网客户端。以 Samba 4.25.1 和 Win7 SP1 x64 为首轮研究基线，借鉴 Notepad++ 固定构建输入、检查 Windows 产物并单独验证运行的做法。
 
+## 长期研究与工程原则（2026-12-12）
+
+- **唯一研究入口：ChatGPT Chat。** 使用其内置工具和经授权的插件开展研究、设计、源码实施与实际结果研判；不使用 ChatGPT Work、Codex、额外 Agent 或外部调度。用户控制目标、约束、验收及授权，Win7 实机测试仍由用户提供真实结果。
+- **仅 Public 仓库执行 GitHub Actions。** Private 仓库可按授权存放源码、配置及资料，但不得运行 Actions（包括调用 Public reusable workflow 的私有 Caller）。不得通过改变可见性规避约束。当前 Grinch27/samba 已确认为 public，无需迁移或新增执行仓库。
+- **跨仓库 PAT 按需使用。** 允许用户人工配置必要的 Actions Secret；优先匿名公开访问及现有 GITHUB_TOKEN，不默认增加 PAT。凭据仅用于授权范围内的仓库及操作，不得泄漏至不可信代码、公开日志、Artifact 或 Release；访问私有仓库不等于授权公开其内容。当前成功构建无需新增 PAT。
+- **第一性原理与马斯克五步工程优化算法。** 先质疑需求，再删除冗余、简化实现、加速真实瓶颈、按需自动化。区分事实、假设和历史决策，结合约束理论、关键路径、总体成本及最小有效实验选择改进方向。不将方法固化为繁琐流程，不削弱必要的安全、兼容、许可及授权约束。
+- **保持已验收基线。** 首次 Clean Build 构建修复阶段已结束；保留单一主入口、原始产物及 Release Contract V1.1 研究路线。优先处理真实 Win7 实机反馈和实际 Setup 对应源码缺口；仅按需要研究历史工作流的必要性，不进行无需求驱动的重构、重复构建、历史归档恢复或重复源码收集。旧 Draft 六项附件、许可 PARTIAL、Win7 实机/LAN 未测试、发布门禁及第18轮跳过状态不变。本原则不构成启动 Actions、删除或公开发布的授权。
+
 ## 当前正式构建：每次全新构建
 
 - 唯一主入口：[`win7-build.yml`](.github/workflows/win7-build.yml)，支持手动启动；main 提交修改主工作流或其十个同 Run helper 时自动启动完整新 Run；不得重跑旧 attempt。固定 Samba 4.25.1、Cygwin 3.4.10、官方 Setup 2.941 x86_64。
